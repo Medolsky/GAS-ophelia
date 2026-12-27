@@ -1,0 +1,153 @@
+'use client';
+
+import React, { useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { LockKey, ShieldCheck } from '@phosphor-icons/react';
+import { apiFetch, ApiClientError } from '@/lib/api';
+import { useAuth } from '@/components/providers';
+import { Button, Input } from '@/components/ui/primitives';
+
+export default function LoginPage() {
+  const router = useRouter();
+  const { refetchUser } = useAuth();
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [needs2fa, setNeeds2fa] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{ requires2fa: boolean }>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          identifier,
+          password,
+          ...(needs2fa ? { totpCode } : {}),
+        }),
+      });
+      if (res.data.requires2fa) {
+        setNeeds2fa(true);
+        setSubmitting(false);
+        return;
+      }
+      refetchUser();
+      router.replace('/');
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Gagal terhubung ke server API.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="grid min-h-[100dvh] grid-cols-1 bg-[var(--bg-canvas)] lg:grid-cols-12">
+      {/* Left Ophelia Brand Column — Clean White/Light surface with crisp Matte-Black Emblem Plaque & Red Accent */}
+      <div className="flex flex-col justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 lg:col-span-5 lg:border-b-0 lg:border-r lg:p-12">
+        <div>
+          <img
+            src="/brand/ophelia-logo.png"
+            alt="Ophelia Roleplay"
+            className="h-12 w-auto object-contain drop-shadow-[0_1px_3px_rgba(0,0,0,0.45)] md:h-14"
+          />
+          <div className="mt-4 h-0.5 w-16 bg-[var(--accent-primary)]" />
+        </div>
+
+        <div className="my-12 max-w-md space-y-4">
+          <h1 className="text-3xl font-semibold tracking-tight text-[var(--text-primary)]">
+            Gang Attendance & Badside Activity Monitor.
+          </h1>
+          <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+            Rekam kehadiran anggota faction, playtime, dan perpindahan gang secara otomatis
+            dari server FiveM Qbox — terintegrasi langsung ke Web Dashboard dan Bot OPHELIA-BADSIDE.
+          </p>
+          <div className="grid grid-cols-2 gap-3 pt-4 text-xs">
+            <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+              <div className="font-mono font-semibold text-[var(--accent-primary)]">SUMBER DATA</div>
+              <div className="mt-1 font-medium text-[var(--text-primary)]">Qbox PlayerData.gang</div>
+            </div>
+            <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+              <div className="font-mono font-semibold text-[var(--accent-primary)]">ZONA KALENDER</div>
+              <div className="mt-1 font-medium text-[var(--text-primary)]">Asia/Jakarta (WIB)</div>
+            </div>
+          </div>
+        </div>
+
+        <p className="font-mono text-xs text-[var(--text-secondary)]">
+          OPHELIA ROLEPLAY · GAS Platform v1.0
+        </p>
+      </div>
+
+      {/* Right Login Form Column */}
+      <div className="flex items-center justify-center p-6 lg:col-span-7 lg:p-12">
+        <div className="w-full max-w-sm space-y-6">
+          <div>
+            <h2 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+              Masuk ke Dashboard
+            </h2>
+            <p className="mt-1 text-sm text-[var(--text-secondary)]">
+              Gunakan akun Owner, Faction Management, Gang Leader, atau Member.
+            </p>
+          </div>
+
+          {error && (
+            <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-400">
+              {error}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <Input
+              label="Username atau Email"
+              type="text"
+              autoComplete="username"
+              placeholder="superadmin"
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
+              required
+            />
+            <Input
+              label="Kata Sandi"
+              type="password"
+              autoComplete="current-password"
+              placeholder="Masukkan kata sandi"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+
+            {needs2fa && (
+              <Input
+                label="Kode Autentikator 2FA (6 Digit)"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="123456"
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                required
+              />
+            )}
+
+            <Button type="submit" disabled={submitting} className="w-full h-10">
+              {needs2fa ? <ShieldCheck size={16} /> : <LockKey size={16} />}
+              {submitting ? 'Memverifikasi...' : needs2fa ? 'Verifikasi 2FA & Masuk' : 'Masuk'}
+            </Button>
+          </form>
+
+          <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+            <Link href="/forgot-password" className="hover:text-[var(--text-primary)] underline-offset-4 hover:underline">
+              Lupa kata sandi?
+            </Link>
+            <span className="font-mono">Lockout: 5 percobaan</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

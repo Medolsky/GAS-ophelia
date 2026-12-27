@@ -1,0 +1,336 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft } from '@phosphor-icons/react';
+import { formatDuration, formatWibDateTime, PERMISSIONS } from '@gas/shared';
+import { apiFetch } from '@/lib/api';
+import { useAuth } from '@/components/providers';
+import {
+  Button,
+  EmptyState,
+  ErrorState,
+  Input,
+  PageHeader,
+  Panel,
+  StatusBadge,
+  statusToTone,
+  TableSkeleton,
+} from '@/components/ui/primitives';
+
+interface GangDetailData {
+  id: string;
+  gangKey: string;
+  label: string;
+  monitoringEnabled: boolean;
+  isArchived: boolean;
+  memberCount: number;
+  onlineCount: number;
+  last14DaysPlaytimeSec: number;
+  last14DaysAttendanceRate: number;
+  effectiveRule: {
+    minDailyMinutes: number;
+    weeklyTargetMinutes: number;
+    monthlyTargetMinutes: number;
+    requiredDaysPerWeek: number;
+    activeWeekdays: number[];
+    inactivityWarningDays: number;
+    inactivityInactiveDays: number;
+    inactivityCriticalDays: number;
+  };
+  recentSessions: Array<{
+    id: string;
+    player: { id: string; citizenId: string; characterName: string };
+    gradeName: string;
+    loginAt: string;
+    logoutAt: string | null;
+    durationSec: number;
+    status: string;
+  }>;
+}
+
+interface GangMemberRow {
+  playerId: string;
+  citizenId: string;
+  characterName: string;
+  gradeName: string;
+  isOnline: boolean;
+  joinedAt: string;
+  weeklyPlaytimeSec: number;
+}
+
+export default function GangDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const qc = useQueryClient();
+  const { hasPermission } = useAuth();
+  const canWrite = hasPermission(PERMISSIONS.GANGS_WRITE);
+
+  const detailQuery = useQuery({
+    queryKey: ['gangs', id],
+    queryFn: async () => (await apiFetch<GangDetailData>(`/gangs/${id}`)).data,
+  });
+
+  const membersQuery = useQuery({
+    queryKey: ['gangs', id, 'members'],
+    queryFn: async () => (await apiFetch<GangMemberRow[]>(`/gangs/${id}/members`)).data,
+  });
+
+  const [ruleForm, setRuleForm] = useState({
+    minDailyMinutes: 30,
+    weeklyTargetMinutes: 600,
+    monthlyTargetMinutes: 2400,
+    requiredDaysPerWeek: 5,
+    inactivityWarningDays: 3,
+    inactivityInactiveDays: 7,
+    inactivityCriticalDays: 14,
+  });
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  useEffect(() => {
+    if (detailQuery.data?.effectiveRule) {
+      const r = detailQuery.data.effectiveRule;
+      setRuleForm({
+        minDailyMinutes: r.minDailyMinutes,
+        weeklyTargetMinutes: r.weeklyTargetMinutes,
+        monthlyTargetMinutes: r.monthlyTargetMinutes,
+        requiredDaysPerWeek: r.requiredDaysPerWeek,
+        inactivityWarningDays: r.inactivityWarningDays,
+        inactivityInactiveDays: r.inactivityInactiveDays,
+        inactivityCriticalDays: r.inactivityCriticalDays,
+      });
+    }
+  }, [detailQuery.data]);
+
+  const updateRuleMutation = useMutation({
+    mutationFn: async () =>
+      apiFetch(`/gangs/${id}/rules`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...ruleForm, activeWeekdays: [1, 2, 3, 4, 5, 6, 7] }),
+      }),
+    onSuccess: () => {
+      setSavedNotice(true);
+      qc.invalidateQueries({ queryKey: ['gangs', id] });
+      setTimeout(() => setSavedNotice(false), 3000);
+    },
+  });
+
+  if (detailQuery.error) {
+    return <ErrorState message={(detailQuery.error as Error).message} onRetry={() => void detailQuery.refetch()} />;
+  }
+
+  const g = detailQuery.data;
+
+  return (
+    <div className="space-y-6">
+      <Link href="/gangs" className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+        <ArrowLeft size={14} /> Kembali ke Gang Management
+      </Link>
+
+      <PageHeader
+        title={g ? g.label : 'Memuat detail gang...'}
+        description={g ? `Internal Key: ${g.gangKey} · ${g.onlineCount} online dari ${g.memberCount} anggota.` : undefined}
+        actions={
+          g && (
+            <StatusBadge tone={g.monitoringEnabled ? 'present' : 'warning'}>
+              {g.monitoringEnabled ? 'Monitoring Aktif' : 'Monitoring Nonaktif'}
+            </StatusBadge>
+          )
+        }
+      />
+
+      {g && (
+        <Panel className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] md:grid-cols-4 md:divide-x md:divide-y-0">
+          <div className="p-4">
+            <div className="text-xs text-[var(--text-secondary)]">Anggota Online / Total</div>
+            <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
+              <span className="text-emerald-500">{g.onlineCount}</span> / {g.memberCount}
+            </div>
+          </div>
+          <div className="p-4">
+            <div className="text-xs text-[var(--text-secondary)]">Playtime 14 Hari</div>
+            <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
+              {formatDuration(g.last14DaysPlaytimeSec)}
+            </div>
+          </div>
+          <div className="p-4">
+            <div className="text-xs text-[var(--text-secondary)]">Attendance Rate (14 Hari)</div>
+            <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
+              {g.last14DaysAttendanceRate}%
+            </div>
+          </div>
+          <div className="p-4">
+            <div className="text-xs text-[var(--text-secondary)]">Target Mingguan / Min Hadir</div>
+            <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
+              {Math.round(g.effectiveRule.weeklyTargetMinutes / 60)}j / {g.effectiveRule.minDailyMinutes}m
+            </div>
+          </div>
+        </Panel>
+      )}
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Members Table */}
+        <Panel className="lg:col-span-7">
+          <div className="border-b border-[var(--border-subtle)] px-4 py-3">
+            <h2 className="text-sm font-semibold">Anggota Aktif Gang</h2>
+          </div>
+          {membersQuery.isLoading ? (
+            <TableSkeleton rows={5} cols={4} />
+          ) : !membersQuery.data || membersQuery.data.length === 0 ? (
+            <EmptyState
+              title="Belum ada anggota terdeteksi"
+              description="Anggota akan muncul otomatis setelah karakter dengan PlayerData.gang sesuai login di FiveM."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 text-xs text-[var(--text-secondary)]">
+                  <tr>
+                    <th className="px-4 py-2.5">Karakter</th>
+                    <th className="px-4 py-2.5">Pangkat</th>
+                    <th className="px-4 py-2.5">Playtime Minggu</th>
+                    <th className="px-4 py-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {membersQuery.data.map((m) => (
+                    <tr key={m.playerId}>
+                      <td className="px-4 py-2.5">
+                        <Link href={`/members/${m.playerId}`} className="font-medium hover:text-[var(--accent-primary)]">
+                          {m.characterName}
+                        </Link>
+                        <div className="font-mono text-xs text-[var(--text-secondary)]">{m.citizenId}</div>
+                      </td>
+                      <td className="px-4 py-2.5 text-xs">{m.gradeName}</td>
+                      <td className="px-4 py-2.5 font-mono text-xs tabular-nums">
+                        {formatDuration(m.weeklyPlaytimeSec)}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <StatusBadge tone={m.isOnline ? 'present' : 'neutral'} liveDot={m.isOnline}>
+                          {m.isOnline ? 'Online' : 'Offline'}
+                        </StatusBadge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+
+        {/* Attendance Rule Override Panel */}
+        <Panel className="p-4 lg:col-span-5">
+          <h2 className="text-sm font-semibold">Target Absensi & Ambang Inaktivitas Gang</h2>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
+            Override aturan khusus gang ini. Perubahan otomatis menghitung ulang 7 hari terakhir.
+          </p>
+          <form
+            className="mt-4 grid grid-cols-2 gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              updateRuleMutation.mutate();
+            }}
+          >
+            <Input
+              label="Min Hadir (Menit)"
+              type="number"
+              value={ruleForm.minDailyMinutes}
+              onChange={(e) => setRuleForm({ ...ruleForm, minDailyMinutes: Number(e.target.value) })}
+              disabled={!canWrite}
+            />
+            <Input
+              label="Hari Wajib / Minggu"
+              type="number"
+              min={1}
+              max={7}
+              value={ruleForm.requiredDaysPerWeek}
+              onChange={(e) => setRuleForm({ ...ruleForm, requiredDaysPerWeek: Number(e.target.value) })}
+              disabled={!canWrite}
+            />
+            <Input
+              label="Target Mingguan (Menit)"
+              type="number"
+              value={ruleForm.weeklyTargetMinutes}
+              onChange={(e) => setRuleForm({ ...ruleForm, weeklyTargetMinutes: Number(e.target.value) })}
+              disabled={!canWrite}
+            />
+            <Input
+              label="Target Bulanan (Menit)"
+              type="number"
+              value={ruleForm.monthlyTargetMinutes}
+              onChange={(e) => setRuleForm({ ...ruleForm, monthlyTargetMinutes: Number(e.target.value) })}
+              disabled={!canWrite}
+            />
+            <Input
+              label="Warning (Hari)"
+              type="number"
+              value={ruleForm.inactivityWarningDays}
+              onChange={(e) => setRuleForm({ ...ruleForm, inactivityWarningDays: Number(e.target.value) })}
+              disabled={!canWrite}
+            />
+            <Input
+              label="Inactive (Hari)"
+              type="number"
+              value={ruleForm.inactivityInactiveDays}
+              onChange={(e) => setRuleForm({ ...ruleForm, inactivityInactiveDays: Number(e.target.value) })}
+              disabled={!canWrite}
+            />
+            <Input
+              label="Critical (Hari)"
+              type="number"
+              value={ruleForm.inactivityCriticalDays}
+              onChange={(e) => setRuleForm({ ...ruleForm, inactivityCriticalDays: Number(e.target.value) })}
+              disabled={!canWrite}
+            />
+            {canWrite && (
+              <div className="col-span-2 flex items-center gap-3 pt-2">
+                <Button type="submit" disabled={updateRuleMutation.isPending}>
+                  {updateRuleMutation.isPending ? 'Menyimpan...' : 'Simpan Target Gang'}
+                </Button>
+                {savedNotice && <span className="text-xs text-emerald-500">Target tersimpan.</span>}
+              </div>
+            )}
+          </form>
+        </Panel>
+      </div>
+
+      {/* Recent Gang Sessions */}
+      <Panel>
+        <div className="border-b border-[var(--border-subtle)] px-4 py-3">
+          <h2 className="text-sm font-semibold">Riwayat Sesi Terbaru Gang</h2>
+        </div>
+        {!g || g.recentSessions.length === 0 ? (
+          <EmptyState title="Belum ada riwayat sesi" description="Sesi yang direkam oleh bridge untuk gang ini akan tampil di sini." />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 text-xs text-[var(--text-secondary)]">
+                <tr>
+                  <th className="px-4 py-2.5">Karakter</th>
+                  <th className="px-4 py-2.5">Pangkat</th>
+                  <th className="px-4 py-2.5">Login (WIB)</th>
+                  <th className="px-4 py-2.5">Durasi</th>
+                  <th className="px-4 py-2.5">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {g.recentSessions.map((s) => (
+                  <tr key={s.id}>
+                    <td className="px-4 py-2.5 font-medium">{s.player.characterName}</td>
+                    <td className="px-4 py-2.5 text-xs">{s.gradeName}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs tabular-nums">{formatWibDateTime(s.loginAt)}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs tabular-nums">{formatDuration(s.durationSec)}</td>
+                    <td className="px-4 py-2.5">
+                      <StatusBadge tone={statusToTone(s.status)}>{s.status}</StatusBadge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+    </div>
+  );
+}

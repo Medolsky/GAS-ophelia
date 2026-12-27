@@ -1,0 +1,741 @@
+// packages/db/prisma/schema.prisma
+// Gang Attendance System (GAS) - MySQL / MariaDB Schema (HeidiSQL Compatible)
+// All DateTime columns store UTC; calendar date columns use Asia/Jakarta (WIB).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserStatus {
+  ACTIVE
+  LOCKED
+  DISABLED
+}
+
+enum ServerStatus {
+  ACTIVE
+  INACTIVE
+  MAINTENANCE
+}
+
+enum BridgeStatus {
+  ONLINE
+  DEGRADED
+  OFFLINE
+}
+
+enum IdentifierType {
+  STEAM_HEX
+  LICENSE
+  LICENSE2
+  DISCORD_ID
+  FIVEM_ID
+  CITIZEN_ID
+}
+
+enum SessionStatus {
+  ACTIVE
+  CLOSED
+  INTERRUPTED
+  RECOVERED
+  INVALID
+}
+
+enum SessionEventType {
+  SESSION_START
+  HEARTBEAT
+  CHECKPOINT
+  GANG_SWITCH
+  GRADE_CHANGE
+  SESSION_CLOSE
+  RECOVERY_CLOSE
+  ADMIN_INVALIDATE
+}
+
+enum AttendanceStatus {
+  PRESENT
+  PARTIAL
+  ABSENT
+  EXEMPT
+}
+
+enum SummaryPeriodType {
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+enum ExemptionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  REVOKED
+}
+
+enum ReportFormat {
+  PDF
+  XLSX
+  CSV
+}
+
+enum ReportJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum NotificationCategory {
+  PLAYER_LOGIN
+  PLAYER_LOGOUT
+  GANG_CHANGE
+  GANG_MEMBER_ADDED
+  GANG_MEMBER_REMOVED
+  DAILY_REPORT
+  WEEKLY_REPORT
+  MONTHLY_REPORT
+  INACTIVE_ALERT
+  BRIDGE_OFFLINE
+  BRIDGE_RECONNECTED
+  API_ERROR
+}
+
+enum OutboxStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+// ============================================================================
+// A. IDENTITY, AUTH & RBAC
+// ============================================================================
+
+model User {
+  id                  String     @id @default(uuid()) @db.Char(36)
+  username            String     @unique @db.VarChar(64)
+  email               String     @unique @db.VarChar(255)
+  passwordHash        String     @map("password_hash") @db.Text
+  displayName         String     @map("display_name") @db.VarChar(120)
+  status              UserStatus @default(ACTIVE)
+  totpSecretEnc       String?    @map("totp_secret_enc") @db.Text
+  totpEnabled         Boolean    @default(false) @map("totp_enabled")
+  failedLoginAttempts Int        @default(0) @map("failed_login_attempts")
+  lockedUntil         DateTime?  @map("locked_until") @db.DateTime(3)
+  passwordResetToken  String?    @unique @map("password_reset_token") @db.VarChar(128)
+  passwordResetExpiry DateTime?  @map("password_reset_expiry") @db.DateTime(3)
+  linkedPlayerId      String?    @map("linked_player_id") @db.Char(36)
+  lastLoginAt         DateTime?  @map("last_login_at") @db.DateTime(3)
+  createdAt           DateTime   @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt           DateTime   @updatedAt @map("updated_at") @db.DateTime(3)
+
+  linkedPlayer       Player?               @relation("UserLinkedPlayer", fields: [linkedPlayerId], references: [id], onDelete: SetNull)
+  userRoles          UserRole[]            @relation("UserAssignedRoles")
+  assignedRolesByMe  UserRole[]            @relation("RoleAssignedBy")
+  sessions           UserSession[]
+  discordAccount     DiscordAccount?
+  discordLinkTokens  DiscordLinkToken[]
+  revokedApiKeys     ServerApiKey[]        @relation("ApiKeyRevokedBy")
+  updatedRules       AttendanceRule[]      @relation("RuleUpdatedBy")
+  requestedExemptions AttendanceExemption[] @relation("ExemptionRequestedBy")
+  approvedExemptions AttendanceExemption[] @relation("ExemptionApprovedBy")
+  reportJobs         ReportJob[]
+  auditLogs          AuditLog[]
+  updatedSettings    SystemSetting[]
+
+  @@map("users")
+}
+
+model Role {
+  id             String   @id @default(uuid()) @db.Char(36)
+  code           String   @unique @db.VarChar(48)
+  name           String   @db.VarChar(100)
+  hierarchyLevel Int      @map("hierarchy_level")
+  isSystem       Boolean  @default(true) @map("is_system")
+  createdAt      DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String @id @default(uuid()) @db.Char(36)
+  code        String @unique @db.VarChar(80)
+  module      String @db.VarChar(48)
+  description String @db.Text
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id") @db.Char(36)
+  permissionId String @map("permission_id") @db.Char(36)
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id         String   @id @default(uuid()) @db.Char(36)
+  userId     String   @map("user_id") @db.Char(36)
+  roleId     String   @map("role_id") @db.Char(36)
+  gangId     String?  @map("gang_id") @db.Char(36)
+  assignedBy String?  @map("assigned_by") @db.Char(36)
+  createdAt  DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  user           User  @relation("UserAssignedRoles", fields: [userId], references: [id], onDelete: Cascade)
+  role           Role  @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  gang           Gang? @relation(fields: [gangId], references: [id], onDelete: Cascade)
+  assignedByUser User? @relation("RoleAssignedBy", fields: [assignedBy], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([gangId])
+  @@map("user_roles")
+}
+
+model UserSession {
+  id               String    @id @default(uuid()) @db.Char(36)
+  userId           String    @map("user_id") @db.Char(36)
+  refreshTokenHash String    @unique @map("refresh_token_hash") @db.VarChar(128)
+  userAgent        String?   @map("user_agent") @db.Text
+  ipAddress        String?   @map("ip_address") @db.VarChar(45)
+  expiresAt        DateTime  @map("expires_at") @db.DateTime(3)
+  revokedAt        DateTime? @map("revoked_at") @db.DateTime(3)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_sessions")
+}
+
+// ============================================================================
+// B. SERVERS & FIVEM BRIDGE
+// ============================================================================
+
+model Server {
+  id                   String       @id @default(uuid()) @db.Char(36)
+  serverSlug           String       @unique @map("server_slug") @db.VarChar(64)
+  name                 String       @db.VarChar(120)
+  framework            String       @default("qbox") @db.VarChar(32)
+  status               ServerStatus @default(ACTIVE)
+  configVersion        Int          @default(1) @map("config_version")
+  heartbeatIntervalSec Int          @default(60) @map("heartbeat_interval_sec")
+  createdAt            DateTime     @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt            DateTime     @updatedAt @map("updated_at") @db.DateTime(3)
+
+  apiKeys              ServerApiKey[]
+  bridgeInstance       BridgeInstance?
+  players              Player[]
+  playerIdentifiers    PlayerIdentifier[]
+  gangs                Gang[]
+  gangMemberships      GangMembership[]
+  sessions             Session[]
+  sessionEvents        SessionEvent[]
+  sessionDailySegments SessionDailySegment[]
+  attendanceDaily      AttendanceDaily[]
+  attendanceSummaries  AttendanceSummary[]
+  attendanceRules      AttendanceRule[]
+  attendanceExemptions AttendanceExemption[]
+  notificationSettings NotificationSetting[]
+  notificationOutbox   NotificationOutbox[]
+  reportJobs           ReportJob[]
+
+  @@map("servers")
+}
+
+model ServerApiKey {
+  id         String    @id @default(uuid()) @db.Char(36)
+  serverId   String    @map("server_id") @db.Char(36)
+  keyId      String    @unique @map("key_id") @db.VarChar(24)
+  secretHash String    @map("secret_hash") @db.VarChar(128)
+  secretEnc  String    @map("secret_enc") @db.Text
+  label      String    @default("Primary Key") @db.VarChar(80)
+  isActive   Boolean   @default(true) @map("is_active")
+  expiresAt  DateTime? @map("expires_at") @db.DateTime(3)
+  revokedAt  DateTime? @map("revoked_at") @db.DateTime(3)
+  revokedBy  String?   @map("revoked_by") @db.Char(36)
+  lastUsedAt DateTime? @map("last_used_at") @db.DateTime(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+
+  server        Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  revokedByUser User?  @relation("ApiKeyRevokedBy", fields: [revokedBy], references: [id], onDelete: SetNull)
+
+  @@index([serverId, isActive])
+  @@map("server_api_keys")
+}
+
+model BridgeInstance {
+  id                   String       @id @default(uuid()) @db.Char(36)
+  serverId             String       @unique @map("server_id") @db.Char(36)
+  bridgeVersion        String       @map("bridge_version") @db.VarChar(32)
+  qboxVersion          String?      @map("qbox_version") @db.VarChar(32)
+  status               BridgeStatus @default(OFFLINE)
+  appliedConfigVersion Int          @default(0) @map("applied_config_version")
+  onlinePlayerCount    Int          @default(0) @map("online_player_count")
+  queueDepth           Int          @default(0) @map("queue_depth")
+  lastHeartbeatAt      DateTime?    @map("last_heartbeat_at") @db.DateTime(3)
+  lastSyncAt           DateTime?    @map("last_sync_at") @db.DateTime(3)
+  lastIp               String?      @map("last_ip") @db.VarChar(45)
+  updatedAt            DateTime     @updatedAt @map("updated_at") @db.DateTime(3)
+
+  server Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@map("bridge_instances")
+}
+
+// ============================================================================
+// C. PLAYERS, IDENTIFIERS & GANGS
+// ============================================================================
+
+model Player {
+  id                String   @id @default(uuid()) @db.Char(36)
+  serverId          String   @map("server_id") @db.Char(36)
+  citizenId         String   @map("citizen_id") @db.VarChar(64)
+  primaryLicense    String?  @map("primary_license") @db.VarChar(128)
+  characterName     String   @map("character_name") @db.VarChar(150)
+  firstName         String?  @map("first_name") @db.VarChar(75)
+  lastName          String?  @map("last_name") @db.VarChar(75)
+  currentGangId     String?  @map("current_gang_id") @db.Char(36)
+  currentGradeLevel Int?     @map("current_grade_level")
+  currentGradeName  String?  @map("current_grade_name") @db.VarChar(80)
+  isOnline          Boolean  @default(false) @map("is_online")
+  firstSeenAt       DateTime @default(now()) @map("first_seen_at") @db.DateTime(3)
+  lastSeenAt        DateTime @default(now()) @map("last_seen_at") @db.DateTime(3)
+  createdAt         DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  server               Server                @relation(fields: [serverId], references: [id], onDelete: Restrict)
+  currentGang          Gang?                 @relation("CurrentGangMembers", fields: [currentGangId], references: [id], onDelete: SetNull)
+  linkedUsers          User[]                @relation("UserLinkedPlayer")
+  identifiers          PlayerIdentifier[]
+  memberships          GangMembership[]
+  sessions             Session[]
+  sessionEvents        SessionEvent[]
+  sessionDailySegments SessionDailySegment[]
+  attendanceDaily      AttendanceDaily[]
+  exemptions           AttendanceExemption[]
+
+  @@unique([serverId, citizenId])
+  @@index([serverId, currentGangId])
+  @@index([serverId, isOnline])
+  @@index([primaryLicense])
+  @@map("players")
+}
+
+model PlayerIdentifier {
+  id              String         @id @default(uuid()) @db.Char(36)
+  playerId        String         @map("player_id") @db.Char(36)
+  serverId        String         @map("server_id") @db.Char(36)
+  identifierType  IdentifierType @map("identifier_type")
+  identifierValue String?        @map("identifier_value") @db.VarChar(128)
+  lastSeenAt      DateTime       @default(now()) @map("last_seen_at") @db.DateTime(3)
+
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  server Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@unique([playerId, identifierType])
+  @@index([serverId, identifierType, identifierValue])
+  @@map("player_identifiers")
+}
+
+model Gang {
+  id                String    @id @default(uuid()) @db.Char(36)
+  serverId          String    @map("server_id") @db.Char(36)
+  gangKey           String    @map("gang_key") @db.VarChar(64)
+  label             String    @db.VarChar(120)
+  colorHex          String?   @map("color_hex") @db.VarChar(7)
+  monitoringEnabled Boolean   @default(true) @map("monitoring_enabled")
+  discordRoleId     String?   @map("discord_role_id") @db.VarChar(32)
+  discordChannelId  String?   @map("discord_channel_id") @db.VarChar(32)
+  isArchived        Boolean   @default(false) @map("is_archived")
+  archivedAt        DateTime? @map("archived_at") @db.DateTime(3)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.DateTime(3)
+
+  server               Server                @relation(fields: [serverId], references: [id], onDelete: Restrict)
+  grades               GangGrade[]
+  currentMembers       Player[]              @relation("CurrentGangMembers")
+  memberships          GangMembership[]
+  sessions             Session[]
+  sessionDailySegments SessionDailySegment[]
+  attendanceDaily      AttendanceDaily[]
+  attendanceSummaries  AttendanceSummary[]
+  attendanceRule       AttendanceRule?
+  exemptions           AttendanceExemption[]
+  userRoles            UserRole[]
+  notificationSettings NotificationSetting[]
+
+  @@unique([serverId, gangKey])
+  @@index([serverId, monitoringEnabled, isArchived])
+  @@map("gangs")
+}
+
+model GangGrade {
+  id           String   @id @default(uuid()) @db.Char(36)
+  gangId       String   @map("gang_id") @db.Char(36)
+  gradeLevel   Int      @map("grade_level")
+  gradeName    String   @map("grade_name") @db.VarChar(80)
+  isLeadership Boolean  @default(false) @map("is_leadership")
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  gang Gang @relation(fields: [gangId], references: [id], onDelete: Cascade)
+
+  @@unique([gangId, gradeLevel])
+  @@map("gang_grades")
+}
+
+model GangMembership {
+  id          String    @id @default(uuid()) @db.Char(36)
+  serverId    String    @map("server_id") @db.Char(36)
+  playerId    String    @map("player_id") @db.Char(36)
+  gangId      String    @map("gang_id") @db.Char(36)
+  gradeLevel  Int       @default(0) @map("grade_level")
+  gradeName   String    @default("Member") @map("grade_name") @db.VarChar(80)
+  joinedAt    DateTime  @map("joined_at") @db.DateTime(3)
+  leftAt      DateTime? @map("left_at") @db.DateTime(3)
+  isCurrent   Boolean   @default(true) @map("is_current")
+  // Nullable sentinel unique key: set to playerId when isCurrent=true, NULL otherwise
+  currentKey  String?   @unique @map("current_key") @db.Char(36)
+  leaveReason String?   @map("leave_reason") @db.VarChar(48)
+
+  server   Server    @relation(fields: [serverId], references: [id], onDelete: Restrict)
+  player   Player    @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  gang     Gang      @relation(fields: [gangId], references: [id], onDelete: Restrict)
+  sessions Session[]
+
+  @@index([gangId, isCurrent])
+  @@index([playerId, joinedAt(sort: Desc)])
+  @@map("gang_memberships")
+}
+
+// ============================================================================
+// D. SESSIONS & PLAYTIME SEGMENTS
+// ============================================================================
+
+model Session {
+  id                String        @id @default(uuid()) @db.Char(36)
+  serverId          String        @map("server_id") @db.Char(36)
+  playerId          String        @map("player_id") @db.Char(36)
+  gangId            String        @map("gang_id") @db.Char(36)
+  membershipId      String?       @map("membership_id") @db.Char(36)
+  gradeLevel        Int           @default(0) @map("grade_level")
+  gradeName         String        @default("Member") @map("grade_name") @db.VarChar(80)
+  primaryIdentifier String?       @map("primary_identifier") @db.VarChar(128)
+  loginAt           DateTime      @map("login_at") @db.DateTime(3)
+  lastHeartbeatAt   DateTime      @map("last_heartbeat_at") @db.DateTime(3)
+  logoutAt          DateTime?     @map("logout_at") @db.DateTime(3)
+  durationSec       Int           @default(0) @map("duration_sec")
+  status            SessionStatus @default(ACTIVE)
+  // Nullable sentinel unique key: "${serverId}:${playerId}" while ACTIVE, NULL otherwise
+  activeKey         String?       @unique @map("active_key") @db.VarChar(80)
+  closeReason       String?       @map("close_reason") @db.VarChar(64)
+  bridgeVersion     String        @default("1.0.0") @map("bridge_version") @db.VarChar(32)
+  lastSeq           BigInt        @default(0) @map("last_seq")
+  createdAt         DateTime      @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.DateTime(3)
+
+  server        Server                @relation(fields: [serverId], references: [id], onDelete: Restrict)
+  player        Player                @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  gang          Gang                  @relation(fields: [gangId], references: [id], onDelete: Restrict)
+  membership    GangMembership?       @relation(fields: [membershipId], references: [id], onDelete: SetNull)
+  events        SessionEvent[]
+  dailySegments SessionDailySegment[]
+
+  @@index([gangId, loginAt(sort: Desc)])
+  @@index([playerId, loginAt(sort: Desc)])
+  @@index([serverId, status, lastHeartbeatAt])
+  @@map("sessions")
+}
+
+model SessionEvent {
+  id             String           @id @default(uuid()) @db.Char(36)
+  serverId       String           @map("server_id") @db.Char(36)
+  sessionId      String?          @map("session_id") @db.Char(36)
+  playerId       String?          @map("player_id") @db.Char(36)
+  eventType      SessionEventType @map("event_type")
+  idempotencyKey String           @map("idempotency_key") @db.VarChar(128)
+  eventAt        DateTime         @map("event_at") @db.DateTime(3)
+  receivedAt     DateTime         @default(now()) @map("received_at") @db.DateTime(3)
+  sequenceNo     BigInt?          @map("sequence_no")
+  payload        Json
+
+  server  Server   @relation(fields: [serverId], references: [id], onDelete: Restrict)
+  session Session? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  player  Player?  @relation(fields: [playerId], references: [id], onDelete: SetNull)
+
+  @@unique([serverId, idempotencyKey])
+  @@index([sessionId, eventAt])
+  @@map("session_events")
+}
+
+model SessionDailySegment {
+  id             String   @id @default(uuid()) @db.Char(36)
+  sessionId      String   @map("session_id") @db.Char(36)
+  serverId       String   @map("server_id") @db.Char(36)
+  playerId       String   @map("player_id") @db.Char(36)
+  gangId         String   @map("gang_id") @db.Char(36)
+  attendanceDate DateTime @map("attendance_date") @db.Date
+  segmentStartAt DateTime @map("segment_start_at") @db.DateTime(3)
+  segmentEndAt   DateTime @map("segment_end_at") @db.DateTime(3)
+  durationSec    Int      @default(0) @map("duration_sec")
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  server  Server  @relation(fields: [serverId], references: [id], onDelete: Restrict)
+  player  Player  @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  gang    Gang    @relation(fields: [gangId], references: [id], onDelete: Restrict)
+
+  @@unique([sessionId, attendanceDate])
+  @@index([gangId, attendanceDate])
+  @@index([playerId, attendanceDate])
+  @@map("session_daily_segments")
+}
+
+// ============================================================================
+// E. ATTENDANCE, RULES & EXEMPTIONS
+// ============================================================================
+
+model AttendanceRule {
+  id                     String   @id @default(uuid()) @db.Char(36)
+  serverId               String   @map("server_id") @db.Char(36)
+  gangId                 String?  @unique @map("gang_id") @db.Char(36)
+  scopeKey               String   @map("scope_key") @db.VarChar(64) // gangId or "DEFAULT"
+  minDailyMinutes        Int      @default(30) @map("min_daily_minutes")
+  weeklyTargetMinutes    Int      @default(600) @map("weekly_target_minutes")
+  monthlyTargetMinutes   Int      @default(2400) @map("monthly_target_minutes")
+  requiredDaysPerWeek    Int      @default(5) @map("required_days_per_week")
+  activeWeekdays         Json     @map("active_weekdays") // JSON array [1,2,3,4,5,6,7]
+  inactivityWarningDays  Int      @default(3) @map("inactivity_warning_days")
+  inactivityInactiveDays Int      @default(7) @map("inactivity_inactive_days")
+  inactivityCriticalDays Int      @default(14) @map("inactivity_critical_days")
+  updatedBy              String?  @map("updated_by") @db.Char(36)
+  updatedAt              DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  server        Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  gang          Gang?  @relation(fields: [gangId], references: [id], onDelete: Cascade)
+  updatedByUser User?  @relation("RuleUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull)
+
+  @@unique([serverId, scopeKey])
+  @@map("attendance_rules")
+}
+
+model AttendanceExemption {
+  id          String          @id @default(uuid()) @db.Char(36)
+  serverId    String          @map("server_id") @db.Char(36)
+  playerId    String          @map("player_id") @db.Char(36)
+  gangId      String          @map("gang_id") @db.Char(36)
+  startDate   DateTime        @map("start_date") @db.Date
+  endDate     DateTime        @map("end_date") @db.Date
+  reason      String          @db.Text
+  status      ExemptionStatus @default(APPROVED)
+  requestedBy String          @map("requested_by") @db.Char(36)
+  approvedBy  String?         @map("approved_by") @db.Char(36)
+  reviewNote  String?         @map("review_note") @db.Text
+  reviewedAt  DateTime?       @map("reviewed_at") @db.DateTime(3)
+  createdAt   DateTime        @default(now()) @map("created_at") @db.DateTime(3)
+
+  server          Server            @relation(fields: [serverId], references: [id], onDelete: Restrict)
+  player          Player            @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  gang            Gang              @relation(fields: [gangId], references: [id], onDelete: Restrict)
+  requestedByUser User              @relation("ExemptionRequestedBy", fields: [requestedBy], references: [id], onDelete: Restrict)
+  approvedByUser  User?             @relation("ExemptionApprovedBy", fields: [approvedBy], references: [id], onDelete: SetNull)
+  attendanceDays  AttendanceDaily[]
+
+  @@index([playerId, status, startDate, endDate])
+  @@index([gangId, status])
+  @@map("attendance_exemptions")
+}
+
+model AttendanceDaily {
+  id               String           @id @default(uuid()) @db.Char(36)
+  serverId         String           @map("server_id") @db.Char(36)
+  playerId         String           @map("player_id") @db.Char(36)
+  gangId           String           @map("gang_id") @db.Char(36)
+  attendanceDate   DateTime         @map("attendance_date") @db.Date
+  totalPlaytimeSec Int              @default(0) @map("total_playtime_sec")
+  sessionCount     Int              @default(0) @map("session_count")
+  minRequiredSec   Int              @default(1800) @map("min_required_sec")
+  status           AttendanceStatus @default(ABSENT)
+  exemptionId      String?          @map("exemption_id") @db.Char(36)
+  firstLoginAt     DateTime?        @map("first_login_at") @db.DateTime(3)
+  lastSeenAt       DateTime?        @map("last_seen_at") @db.DateTime(3)
+  computedAt       DateTime         @default(now()) @map("computed_at") @db.DateTime(3)
+
+  server    Server               @relation(fields: [serverId], references: [id], onDelete: Restrict)
+  player    Player               @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  gang      Gang                 @relation(fields: [gangId], references: [id], onDelete: Restrict)
+  exemption AttendanceExemption? @relation(fields: [exemptionId], references: [id], onDelete: SetNull)
+
+  @@unique([playerId, gangId, attendanceDate])
+  @@index([gangId, attendanceDate, status])
+  @@index([serverId, attendanceDate])
+  @@map("attendance_daily")
+}
+
+model AttendanceSummary {
+  id                String            @id @default(uuid()) @db.Char(36)
+  serverId          String            @map("server_id") @db.Char(36)
+  gangId            String?           @map("gang_id") @db.Char(36)
+  scopeKey          String            @map("scope_key") @db.VarChar(64) // gangId or "GLOBAL"
+  periodType        SummaryPeriodType @map("period_type")
+  periodStart       DateTime          @map("period_start") @db.Date
+  periodEnd         DateTime          @map("period_end") @db.Date
+  registeredMembers Int               @default(0) @map("registered_members")
+  presentMembers    Int               @default(0) @map("present_members")
+  absentMembers     Int               @default(0) @map("absent_members")
+  exemptMembers     Int               @default(0) @map("exempt_members")
+  totalPlaytimeSec  BigInt            @default(0) @map("total_playtime_sec")
+  avgPlaytimeSec    Int               @default(0) @map("avg_playtime_sec")
+  attendanceRate    Decimal           @default(0.00) @map("attendance_rate") @db.Decimal(5, 2)
+  totalSessions     Int               @default(0) @map("total_sessions")
+  metricsJson       Json              @map("metrics_json")
+  computedAt        DateTime          @default(now()) @map("computed_at") @db.DateTime(3)
+
+  server Server @relation(fields: [serverId], references: [id], onDelete: Restrict)
+  gang   Gang?  @relation(fields: [gangId], references: [id], onDelete: Restrict)
+
+  @@unique([serverId, scopeKey, periodType, periodStart])
+  @@index([serverId, periodType, periodStart])
+  @@map("attendance_summaries")
+}
+
+// ============================================================================
+// F. DISCORD, REPORTING, AUDIT & SETTINGS
+// ============================================================================
+
+model DiscordAccount {
+  id                String   @id @default(uuid()) @db.Char(36)
+  userId            String   @unique @map("user_id") @db.Char(36)
+  discordUserId     String   @unique @map("discord_user_id") @db.VarChar(32)
+  discordUsername   String   @map("discord_username") @db.VarChar(100)
+  discordAvatarHash String?  @map("discord_avatar_hash") @db.VarChar(128)
+  verifiedVia       String   @default("OAUTH2") @map("verified_via") @db.VarChar(32)
+  linkedAt          DateTime @default(now()) @map("linked_at") @db.DateTime(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("discord_accounts")
+}
+
+model DiscordLinkToken {
+  id             String    @id @default(uuid()) @db.Char(36)
+  userId         String    @map("user_id") @db.Char(36)
+  stateTokenHash String    @unique @map("state_token_hash") @db.VarChar(128)
+  expiresAt      DateTime  @map("expires_at") @db.DateTime(3)
+  usedAt         DateTime? @map("used_at") @db.DateTime(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("discord_link_tokens")
+}
+
+model NotificationSetting {
+  id               String               @id @default(uuid()) @db.Char(36)
+  serverId         String               @map("server_id") @db.Char(36)
+  gangId           String?              @map("gang_id") @db.Char(36)
+  scopeKey         String               @map("scope_key") @db.VarChar(64) // gangId or "GLOBAL"
+  category         NotificationCategory
+  discordChannelId String               @map("discord_channel_id") @db.VarChar(32)
+  isEnabled        Boolean              @default(true) @map("is_enabled")
+  batchIntervalSec Int                  @default(0) @map("batch_interval_sec")
+  mentionRoleId    String?              @map("mention_role_id") @db.VarChar(32)
+  updatedAt        DateTime             @updatedAt @map("updated_at") @db.DateTime(3)
+
+  server Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  gang   Gang?  @relation(fields: [gangId], references: [id], onDelete: Cascade)
+
+  @@unique([serverId, scopeKey, category])
+  @@map("notification_settings")
+}
+
+model NotificationOutbox {
+  id               String               @id @default(uuid()) @db.Char(36)
+  serverId         String               @map("server_id") @db.Char(36)
+  category         NotificationCategory
+  discordChannelId String               @map("discord_channel_id") @db.VarChar(32)
+  mentionRoleId    String?              @map("mention_role_id") @db.VarChar(32)
+  title            String               @db.VarChar(200)
+  payloadJson      Json                 @map("payload_json")
+  status           OutboxStatus         @default(PENDING)
+  attempts         Int                  @default(0)
+  lastError        String?              @map("last_error") @db.Text
+  sentAt           DateTime?            @map("sent_at") @db.DateTime(3)
+  createdAt        DateTime             @default(now()) @map("created_at") @db.DateTime(3)
+
+  server Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@map("notification_outbox")
+}
+
+model ReportJob {
+  id            String          @id @default(uuid()) @db.Char(36)
+  serverId      String          @map("server_id") @db.Char(36)
+  requestedBy   String          @map("requested_by") @db.Char(36)
+  reportType    String          @map("report_type") @db.VarChar(64)
+  format        ReportFormat
+  filtersJson   Json            @map("filters_json")
+  status        ReportJobStatus @default(QUEUED)
+  filePath      String?         @map("file_path") @db.Text
+  fileSizeBytes BigInt?         @map("file_size_bytes")
+  errorMessage  String?         @map("error_message") @db.Text
+  expiresAt     DateTime?       @map("expires_at") @db.DateTime(3)
+  createdAt     DateTime        @default(now()) @map("created_at") @db.DateTime(3)
+  completedAt   DateTime?       @map("completed_at") @db.DateTime(3)
+
+  server          Server @relation(fields: [serverId], references: [id], onDelete: Restrict)
+  requestedByUser User   @relation(fields: [requestedBy], references: [id], onDelete: Restrict)
+
+  @@index([requestedBy, createdAt(sort: Desc)])
+  @@map("report_jobs")
+}
+
+model AuditLog {
+  id            String   @id @default(uuid()) @db.Char(36)
+  actorUserId   String?  @map("actor_user_id") @db.Char(36)
+  actorType     String   @default("USER") @map("actor_type") @db.VarChar(32)
+  action        String   @db.VarChar(96)
+  targetType    String   @map("target_type") @db.VarChar(64)
+  targetId      String   @map("target_id") @db.VarChar(128)
+  previousValue Json?    @map("previous_value")
+  newValue      Json?    @map("new_value")
+  reason        String?  @db.Text
+  ipAddress     String?  @map("ip_address") @db.VarChar(45)
+  createdAt     DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  actorUser User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([targetType, targetId, createdAt(sort: Desc)])
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  key         String   @id @db.VarChar(96)
+  valueJson   Json     @map("value_json")
+  description String   @db.Text
+  updatedBy   String?  @map("updated_by") @db.Char(36)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  updatedByUser User? @relation(fields: [updatedBy], references: [id], onDelete: SetNull)
+
+  @@map("system_settings")
+}

@@ -1,0 +1,35 @@
+{
+  "name": "gas-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @gas/api --filter @gas/web dev",
+    "dev:all": "pnpm --parallel --filter @gas/api --filter @gas/web --filter @gas/bot dev",
+    "dev:api": "pnpm --filter @gas/api dev",
+    "dev:web": "pnpm --filter @gas/web dev",
+    "dev:bot": "pnpm --filter @gas/bot dev",
+    "build": "pnpm --filter @gas/shared build && pnpm --filter @gas/db build && pnpm --filter @gas/api build && pnpm --filter @gas/web build && pnpm --filter @gas/bot build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @gas/shared test && pnpm --filter @gas/api test",
+    "db:generate": "pnpm --filter @gas/db generate",
+    "db:push": "pnpm --filter @gas/db push",
+    "db:seed": "pnpm --filter @gas/db seed",
+    "db:sql": "pnpm --filter @gas/db export:sql",
+    "bot:deploy": "pnpm --filter @gas/bot deploy-commands"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "esbuild",
+      "prisma"
+    ]
+  }
+}
