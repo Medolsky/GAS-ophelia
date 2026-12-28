@@ -207,6 +207,7 @@ CREATE TABLE `gangs` (
     `monitoring_enabled` BOOLEAN NOT NULL DEFAULT true,
     `discord_role_id` VARCHAR(32) NULL,
     `discord_channel_id` VARCHAR(32) NULL,
+    `discord_roster_message_id` VARCHAR(32) NULL,
     `is_archived` BOOLEAN NOT NULL DEFAULT false,
     `archived_at` DATETIME(3) NULL,
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -456,6 +457,7 @@ CREATE TABLE `notification_settings` (
 CREATE TABLE `notification_outbox` (
     `id` CHAR(36) NOT NULL,
     `server_id` CHAR(36) NOT NULL,
+    `gang_id` CHAR(36) NULL,
     `category` ENUM('PLAYER_LOGIN', 'PLAYER_LOGOUT', 'GANG_CHANGE', 'GANG_MEMBER_ADDED', 'GANG_MEMBER_REMOVED', 'DAILY_REPORT', 'WEEKLY_REPORT', 'MONTHLY_REPORT', 'INACTIVE_ALERT', 'BRIDGE_OFFLINE', 'BRIDGE_RECONNECTED', 'API_ERROR') NOT NULL,
     `discord_channel_id` VARCHAR(32) NOT NULL,
     `mention_role_id` VARCHAR(32) NULL,

@@ -25,7 +25,9 @@ interface PlayerListItem {
   currentGradeName: string | null;
   isOnline: boolean;
   lastSeenAt: string;
+  todayPlaytimeSec: number;
   weeklyPlaytimeSec: number;
+  totalPlaytimeSec: number;
   totalSessions: number;
 }
 
@@ -55,7 +57,7 @@ export default function MembersPage() {
     <div className="space-y-6">
       <PageHeader
         title="Member Management"
-        description="Direktori karakter anggota gang terdeteksi berdasarkan Citizen ID Qbox."
+        description="Daftar terpadu semua pemegang kunci gang beserta playtime harian, mingguan, dan total."
       />
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
@@ -99,11 +101,11 @@ export default function MembersPage() {
       ) : (
         <Panel>
           {playersQuery.isLoading ? (
-            <TableSkeleton rows={8} cols={6} />
+            <TableSkeleton rows={8} cols={7} />
           ) : items.length === 0 ? (
             <EmptyState
               title="Belum ada anggota ditemukan"
-              description="Karakter anggota akan terdaftar otomatis saat masuk ke server FiveM yang terhubung dengan gas_bridge."
+              description="Karakter pemegang gang akan terdaftar otomatis lewat sinkronisasi Qbox atau saat masuk server FiveM."
             />
           ) : (
             <>
@@ -114,8 +116,9 @@ export default function MembersPage() {
                       <th className="px-4 py-3">Karakter & Citizen ID</th>
                       <th className="px-4 py-3">Gang & Pangkat</th>
                       <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3">Playtime Minggu</th>
-                      <th className="px-4 py-3">Total Sesi</th>
+                      <th className="px-4 py-3">Playtime Hari Ini</th>
+                      <th className="px-4 py-3">Playtime Minggu Ini</th>
+                      <th className="px-4 py-3">Total Playtime</th>
                       <th className="px-4 py-3">Terakhir Terlihat (WIB)</th>
                     </tr>
                   </thead>
@@ -138,9 +141,14 @@ export default function MembersPage() {
                           </StatusBadge>
                         </td>
                         <td className="px-4 py-3 font-mono text-xs tabular-nums">
+                          {formatDuration(p.todayPlaytimeSec)}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs tabular-nums">
                           {formatDuration(p.weeklyPlaytimeSec)}
                         </td>
-                        <td className="px-4 py-3 font-mono text-xs tabular-nums">{p.totalSessions}</td>
+                        <td className="px-4 py-3 font-mono text-xs font-medium tabular-nums">
+                          {formatDuration(p.totalPlaytimeSec)}
+                        </td>
                         <td className="px-4 py-3 font-mono text-xs text-[var(--text-secondary)] tabular-nums">
                           {formatWibDateTime(p.lastSeenAt)}
                         </td>

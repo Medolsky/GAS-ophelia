@@ -361,9 +361,10 @@ model Gang {
   label             String    @db.VarChar(120)
   colorHex          String?   @map("color_hex") @db.VarChar(7)
   monitoringEnabled Boolean   @default(true) @map("monitoring_enabled")
-  discordRoleId     String?   @map("discord_role_id") @db.VarChar(32)
-  discordChannelId  String?   @map("discord_channel_id") @db.VarChar(32)
-  isArchived        Boolean   @default(false) @map("is_archived")
+  discordRoleId          String?   @map("discord_role_id") @db.VarChar(32)
+  discordChannelId       String?   @map("discord_channel_id") @db.VarChar(32)
+  discordRosterMessageId String?   @map("discord_roster_message_id") @db.VarChar(32)
+  isArchived             Boolean   @default(false) @map("is_archived")
   archivedAt        DateTime? @map("archived_at") @db.DateTime(3)
   createdAt         DateTime  @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt         DateTime  @updatedAt @map("updated_at") @db.DateTime(3)
@@ -669,6 +670,7 @@ model NotificationSetting {
 model NotificationOutbox {
   id               String               @id @default(uuid()) @db.Char(36)
   serverId         String               @map("server_id") @db.Char(36)
+  gangId           String?              @map("gang_id") @db.Char(36)
   category         NotificationCategory
   discordChannelId String               @map("discord_channel_id") @db.VarChar(32)
   mentionRoleId    String?              @map("mention_role_id") @db.VarChar(32)

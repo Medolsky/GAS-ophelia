@@ -64,7 +64,10 @@ export async function playersRoutes(app: FastifyInstance) {
       }
 
       const todayStr = toWibDateString(new Date());
+      const todaySql = parseSqlDate(todayStr);
       const week = getWibWeekRange(todayStr);
+      const weekStart = parseSqlDate(week.startDate);
+      const weekEnd = parseSqlDate(week.endDate);
 
       const [total, players] = await Promise.all([
         prisma.player.count({ where }),
@@ -72,12 +75,6 @@ export async function playersRoutes(app: FastifyInstance) {
           where,
           include: {
             currentGang: { select: { id: true, gangKey: true, label: true, colorHex: true } },
-            sessionDailySegments: {
-              where: {
-                attendanceDate: { gte: parseSqlDate(week.startDate), lte: parseSqlDate(week.endDate) },
-              },
-              select: { durationSec: true },
-            },
             _count: { select: { sessions: true } },
           },
           orderBy: [{ isOnline: 'desc' }, { lastSeenAt: 'desc' }],
@@ -86,20 +83,50 @@ export async function playersRoutes(app: FastifyInstance) {
         }),
       ]);
 
+      const playerIds = players.map((p) => p.id);
+      const segments =
+        playerIds.length > 0
+          ? await prisma.sessionDailySegment.findMany({
+              where: { playerId: { in: playerIds } },
+              select: { playerId: true, attendanceDate: true, durationSec: true },
+            })
+          : [];
+
+      const agg = new Map<string, { todaySec: number; weekSec: number; totalSec: number }>();
+      for (const seg of segments) {
+        let bucket = agg.get(seg.playerId);
+        if (!bucket) {
+          bucket = { todaySec: 0, weekSec: 0, totalSec: 0 };
+          agg.set(seg.playerId, bucket);
+        }
+        bucket.totalSec += seg.durationSec;
+        if (seg.attendanceDate.getTime() === todaySql.getTime()) {
+          bucket.todaySec += seg.durationSec;
+        }
+        if (seg.attendanceDate >= weekStart && seg.attendanceDate <= weekEnd) {
+          bucket.weekSec += seg.durationSec;
+        }
+      }
+
       return ok(
-        players.map((p) => ({
-          id: p.id,
-          citizenId: p.citizenId,
-          characterName: p.characterName,
-          currentGang: p.currentGang,
-          currentGradeLevel: p.currentGradeLevel,
-          currentGradeName: p.currentGradeName,
-          isOnline: p.isOnline,
-          firstSeenAt: p.firstSeenAt,
-          lastSeenAt: p.lastSeenAt,
-          weeklyPlaytimeSec: p.sessionDailySegments.reduce((s, x) => s + x.durationSec, 0),
-          totalSessions: p._count.sessions,
-        })),
+        players.map((p) => {
+          const stats = agg.get(p.id) ?? { todaySec: 0, weekSec: 0, totalSec: 0 };
+          return {
+            id: p.id,
+            citizenId: p.citizenId,
+            characterName: p.characterName,
+            currentGang: p.currentGang,
+            currentGradeLevel: p.currentGradeLevel,
+            currentGradeName: p.currentGradeName,
+            isOnline: p.isOnline,
+            firstSeenAt: p.firstSeenAt,
+            lastSeenAt: p.lastSeenAt,
+            todayPlaytimeSec: stats.todaySec,
+            weeklyPlaytimeSec: stats.weekSec,
+            totalPlaytimeSec: stats.totalSec,
+            totalSessions: p._count.sessions,
+          };
+        }),
         { page, limit, total }
       );
     }

@@ -22,6 +22,10 @@ import {
   requireAnyPermission,
 } from '../../plugins/auth-context.js';
 import { recomputeAttendanceRange, resolveEffectiveRule } from '../attendance/attendance.engine.js';
+import {
+  enqueueAllGangRosterBoards,
+  enqueueGangRosterBoard,
+} from '../discord/gang-board.service.js';
 
 export async function gangsRoutes(app: FastifyInstance) {
   app.get(
@@ -82,6 +86,7 @@ export async function gangsRoutes(app: FastifyInstance) {
             monitoringEnabled: g.monitoringEnabled,
             discordRoleId: g.discordRoleId,
             discordChannelId: g.discordChannelId,
+            discordRosterMessageId: g.discordRosterMessageId,
             isArchived: g.isArchived,
             archivedAt: g.archivedAt,
             memberCount: g._count.currentMembers,
@@ -146,6 +151,23 @@ export async function gangsRoutes(app: FastifyInstance) {
       });
 
       return reply.status(201).send(ok(gang));
+    }
+  );
+
+  app.post(
+    '/gangs/discord-roster/all',
+    { preHandler: [requireAnyPermission(PERMISSIONS.GANGS_WRITE, PERMISSIONS.DISCORD_MANAGE)] },
+    async (request) => {
+      const result = await enqueueAllGangRosterBoards({ updateInPlace: true });
+      await recordAuditLog({
+        actorUserId: request.authUser!.id,
+        action: 'GANG_ROSTER_BOARD_PUSH_ALL',
+        targetType: 'Gang',
+        targetId: 'ALL',
+        newValue: result,
+        ipAddress: request.ip,
+      });
+      return ok(result);
     }
   );
 
@@ -221,6 +243,9 @@ export async function gangsRoutes(app: FastifyInstance) {
       const prev = await prisma.gang.findUnique({ where: { id } });
       if (!prev) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Gang tidak ditemukan.');
 
+      const channelChanged =
+        body.discordChannelId !== undefined && body.discordChannelId !== prev.discordChannelId;
+
       const [updated] = await prisma.$transaction([
         prisma.gang.update({
           where: { id },
@@ -231,6 +256,7 @@ export async function gangsRoutes(app: FastifyInstance) {
             monitoringEnabled: body.monitoringEnabled,
             discordRoleId: body.discordRoleId,
             discordChannelId: body.discordChannelId,
+            ...(channelChanged ? { discordRosterMessageId: null } : {}),
           },
         }),
         prisma.server.update({
@@ -250,6 +276,106 @@ export async function gangsRoutes(app: FastifyInstance) {
       });
 
       return ok(updated);
+    }
+  );
+
+  app.patch(
+    '/gangs/:id/discord',
+    { preHandler: [requireAnyPermission(PERMISSIONS.GANGS_WRITE, PERMISSIONS.DISCORD_MANAGE)] },
+    async (request) => {
+      const { id } = request.params as { id: string };
+      const body = z
+        .object({
+          discordChannelId: z.string().trim().max(32).nullable().optional(),
+          discordRoleId: z.string().trim().max(32).nullable().optional(),
+        })
+        .parse(request.body);
+
+      const prev = await prisma.gang.findUnique({ where: { id } });
+      if (!prev) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Gang tidak ditemukan.');
+
+      const nextChannelId =
+        body.discordChannelId === undefined
+          ? prev.discordChannelId
+          : body.discordChannelId === '' || body.discordChannelId === null
+            ? null
+            : body.discordChannelId;
+
+      const nextRoleId =
+        body.discordRoleId === undefined
+          ? prev.discordRoleId
+          : body.discordRoleId === '' || body.discordRoleId === null
+            ? null
+            : body.discordRoleId;
+
+      const channelChanged = nextChannelId !== prev.discordChannelId;
+
+      const updated = await prisma.gang.update({
+        where: { id },
+        data: {
+          discordChannelId: nextChannelId,
+          discordRoleId: nextRoleId,
+          ...(channelChanged ? { discordRosterMessageId: null } : {}),
+        },
+      });
+
+      await recordAuditLog({
+        actorUserId: request.authUser!.id,
+        action: 'GANG_DISCORD_UPDATE',
+        targetType: 'Gang',
+        targetId: id,
+        previousValue: {
+          discordChannelId: prev.discordChannelId,
+          discordRoleId: prev.discordRoleId,
+        },
+        newValue: {
+          discordChannelId: updated.discordChannelId,
+          discordRoleId: updated.discordRoleId,
+        },
+        ipAddress: request.ip,
+      });
+
+      return ok(updated);
+    }
+  );
+
+  app.post(
+    '/gangs/:id/discord-roster',
+    {
+      preHandler: [
+        requireAnyPermission(
+          PERMISSIONS.GANGS_WRITE,
+          PERMISSIONS.DISCORD_MANAGE,
+          PERMISSIONS.REPORTS_EXPORT_OWN_GANG
+        ),
+      ],
+    },
+    async (request) => {
+      const { id } = request.params as { id: string };
+      assertGangScope(request.authUser!, id);
+
+      const res = await enqueueGangRosterBoard(id, { updateInPlace: true });
+      if (!res.queued) {
+        if (res.reason === 'NO_DISCORD_CHANNEL') {
+          throw new AppError(
+            400,
+            'NO_DISCORD_CHANNEL',
+            'Atur Discord Channel ID (Room Chat) untuk gang ini terlebih dahulu.'
+          );
+        }
+        throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Gang tidak ditemukan atau sudah diarsipkan.');
+      }
+
+      await recordAuditLog({
+        actorUserId: request.authUser!.id,
+        action: 'GANG_ROSTER_BOARD_PUSH',
+        targetType: 'Gang',
+        targetId: id,
+        newValue: { outboxId: res.outboxId, channelId: res.channelId },
+        ipAddress: request.ip,
+      });
+
+      return ok(res);
     }
   );
 
@@ -391,39 +517,57 @@ export async function gangsRoutes(app: FastifyInstance) {
       assertGangScope(request.authUser!, id);
 
       const todayStr = toWibDateString(new Date());
+      const todaySql = parseSqlDate(todayStr);
       const week = getWibWeekRange(todayStr);
+      const weekStart = parseSqlDate(week.startDate);
+      const weekEnd = parseSqlDate(week.endDate);
 
-      const memberships = await prisma.gangMembership.findMany({
-        where: { gangId: id, isCurrent: true },
-        include: {
-          player: {
-            include: {
-              sessionDailySegments: {
-                where: {
-                  gangId: id,
-                  attendanceDate: { gte: parseSqlDate(week.startDate), lte: parseSqlDate(week.endDate) },
-                },
-                select: { durationSec: true },
-              },
-            },
-          },
-        },
-        orderBy: [{ gradeLevel: 'desc' }, { joinedAt: 'asc' }],
-      });
+      const [memberships, allSegments] = await Promise.all([
+        prisma.gangMembership.findMany({
+          where: { gangId: id, isCurrent: true },
+          include: { player: true },
+          orderBy: [{ gradeLevel: 'desc' }, { joinedAt: 'asc' }],
+        }),
+        prisma.sessionDailySegment.findMany({
+          where: { gangId: id },
+          select: { playerId: true, attendanceDate: true, durationSec: true },
+        }),
+      ]);
+
+      const agg = new Map<string, { todaySec: number; weekSec: number; totalSec: number }>();
+      for (const seg of allSegments) {
+        let bucket = agg.get(seg.playerId);
+        if (!bucket) {
+          bucket = { todaySec: 0, weekSec: 0, totalSec: 0 };
+          agg.set(seg.playerId, bucket);
+        }
+        bucket.totalSec += seg.durationSec;
+        if (seg.attendanceDate.getTime() === todaySql.getTime()) {
+          bucket.todaySec += seg.durationSec;
+        }
+        if (seg.attendanceDate >= weekStart && seg.attendanceDate <= weekEnd) {
+          bucket.weekSec += seg.durationSec;
+        }
+      }
 
       return ok(
-        memberships.map((m) => ({
-          membershipId: m.id,
-          playerId: m.player.id,
-          citizenId: m.player.citizenId,
-          characterName: m.player.characterName,
-          gradeLevel: m.gradeLevel,
-          gradeName: m.gradeName,
-          isOnline: m.player.isOnline,
-          joinedAt: m.joinedAt,
-          lastSeenAt: m.player.lastSeenAt,
-          weeklyPlaytimeSec: m.player.sessionDailySegments.reduce((s, x) => s + x.durationSec, 0),
-        }))
+        memberships.map((m) => {
+          const stats = agg.get(m.playerId) ?? { todaySec: 0, weekSec: 0, totalSec: 0 };
+          return {
+            membershipId: m.id,
+            playerId: m.player.id,
+            citizenId: m.player.citizenId,
+            characterName: m.player.characterName,
+            gradeLevel: m.gradeLevel,
+            gradeName: m.gradeName,
+            isOnline: m.player.isOnline,
+            joinedAt: m.joinedAt,
+            lastSeenAt: m.player.lastSeenAt,
+            todayPlaytimeSec: stats.todaySec,
+            weeklyPlaytimeSec: stats.weekSec,
+            totalPlaytimeSec: stats.totalSec,
+          };
+        })
       );
     }
   );

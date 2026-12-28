@@ -20,6 +20,7 @@ import {
   dispatchDiscordNotification,
   flushLoginLogoutDigests,
 } from '../modules/discord/notification.service.js';
+import { enqueueAllGangRosterBoards } from '../modules/discord/gang-board.service.js';
 import { sseBus } from '../lib/sse-bus.js';
 
 const completedScheduleKeys = new Set<string>();
@@ -151,6 +152,13 @@ async function checkScheduledWibJobs() {
             })),
           },
         });
+        await enqueueAllGangRosterBoards({
+          serverId: srv.id,
+          updateInPlace: false,
+          category: 'DAILY_REPORT',
+          titlePrefix: 'Rekap Harian Gang',
+          periodLabel: `Rekap Harian (${yesterday} WIB)`,
+        });
         const inactive = await computeInactivityList({ serverId: srv.id });
         const criticals = inactive.filter((i) => i.tier === 'INACTIVE' || i.tier === 'CRITICAL');
         if (criticals.length > 0) {
@@ -183,6 +191,13 @@ async function checkScheduledWibJobs() {
           title: `Laporan Mingguan Otomatis (Akhir ${lastWeekAnchor} WIB)`,
           payload: { anchorDate: lastWeekAnchor },
         });
+        await enqueueAllGangRosterBoards({
+          serverId: srv.id,
+          updateInPlace: false,
+          category: 'WEEKLY_REPORT',
+          titlePrefix: 'Rekap Mingguan Gang',
+          periodLabel: `Rekap Mingguan (Akhir ${lastWeekAnchor} WIB)`,
+        });
       }
     }
   }
@@ -201,6 +216,13 @@ async function checkScheduledWibJobs() {
           category: 'MONTHLY_REPORT',
           title: `Laporan Bulanan Otomatis (${lastMonthAnchor.slice(0, 7)} WIB)`,
           payload: { month: lastMonthAnchor.slice(0, 7) },
+        });
+        await enqueueAllGangRosterBoards({
+          serverId: srv.id,
+          updateInPlace: false,
+          category: 'MONTHLY_REPORT',
+          titlePrefix: 'Rekap Bulanan Gang',
+          periodLabel: `Rekap Bulanan (${lastMonthAnchor.slice(0, 7)} WIB)`,
         });
       }
     }
@@ -243,6 +265,9 @@ export function startScheduler(log: { error: (obj: unknown, msg?: string) => voi
     }, 60_000),
     setInterval(() => {
       flushLoginLogoutDigests().catch((err) => log.error({ err }, 'digest flush failed'));
+      enqueueAllGangRosterBoards({ updateInPlace: true }).catch((err) =>
+        log.error({ err }, 'gang roster boards refresh failed')
+      );
     }, 300_000),
   ];
 }

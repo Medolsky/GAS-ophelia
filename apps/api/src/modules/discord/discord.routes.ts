@@ -418,17 +418,55 @@ export async function discordRoutes(app: FastifyInstance) {
       where: gangIds ? { currentGangId: { in: gangIds } } : { currentGangId: { not: null } },
       include: { currentGang: { select: { label: true, gangKey: true } } },
       orderBy: [{ isOnline: 'desc' }, { currentGradeLevel: 'desc' }],
-      take: 50,
+      take: 100,
     });
+
+    const todayStr = toWibDateString(new Date());
+    const todaySql = parseSqlDate(todayStr);
+    const week = getWibWeekRange(todayStr);
+    const weekStart = parseSqlDate(week.startDate);
+    const weekEnd = parseSqlDate(week.endDate);
+
+    const playerIds = members.map((m) => m.id);
+    const segments =
+      playerIds.length > 0
+        ? await prisma.sessionDailySegment.findMany({
+            where: { playerId: { in: playerIds } },
+            select: { playerId: true, attendanceDate: true, durationSec: true },
+          })
+        : [];
+
+    const agg = new Map<string, { todaySec: number; weekSec: number; totalSec: number }>();
+    for (const seg of segments) {
+      let bucket = agg.get(seg.playerId);
+      if (!bucket) {
+        bucket = { todaySec: 0, weekSec: 0, totalSec: 0 };
+        agg.set(seg.playerId, bucket);
+      }
+      bucket.totalSec += seg.durationSec;
+      if (seg.attendanceDate.getTime() === todaySql.getTime()) {
+        bucket.todaySec += seg.durationSec;
+      }
+      if (seg.attendanceDate >= weekStart && seg.attendanceDate <= weekEnd) {
+        bucket.weekSec += seg.durationSec;
+      }
+    }
+
     return ok(
-      members.map((m) => ({
-        citizenId: m.citizenId,
-        characterName: m.characterName,
-        gangLabel: m.currentGang?.label ?? '-',
-        gradeName: m.currentGradeName ?? 'Member',
-        isOnline: m.isOnline,
-        lastSeenAt: m.lastSeenAt,
-      }))
+      members.map((m) => {
+        const stats = agg.get(m.id) ?? { todaySec: 0, weekSec: 0, totalSec: 0 };
+        return {
+          citizenId: m.citizenId,
+          characterName: m.characterName,
+          gangLabel: m.currentGang?.label ?? '-',
+          gradeName: m.currentGradeName ?? 'Member',
+          isOnline: m.isOnline,
+          lastSeenAt: m.lastSeenAt,
+          todayPlaytimeSec: stats.todaySec,
+          weekPlaytimeSec: stats.weekSec,
+          totalPlaytimeSec: stats.totalSec,
+        };
+      })
     );
   });
 
@@ -770,7 +808,11 @@ export async function discordRoutes(app: FastifyInstance) {
   app.post('/discord/bot/outbox/:id/ack', { preHandler: [requireBotServiceAuth] }, async (request) => {
     const { id } = request.params as { id: string };
     const body = z
-      .object({ success: z.boolean(), error: z.string().optional() })
+      .object({
+        success: z.boolean(),
+        error: z.string().optional(),
+        discordMessageId: z.string().max(32).optional(),
+      })
       .parse(request.body);
 
     const updated = await prisma.notificationOutbox.update({
@@ -783,6 +825,19 @@ export async function discordRoutes(app: FastifyInstance) {
             attempts: { increment: 1 },
           },
     });
+
+    if (body.success && body.discordMessageId && updated.gangId) {
+      const payload = updated.payloadJson as Record<string, unknown> | null;
+      if (payload?.boardType === 'GANG_ROSTER_BOARD' && payload?.updateInPlace === true) {
+        await prisma.gang
+          .update({
+            where: { id: updated.gangId },
+            data: { discordRosterMessageId: body.discordMessageId },
+          })
+          .catch(() => {});
+      }
+    }
+
     return ok(updated);
   });
 }

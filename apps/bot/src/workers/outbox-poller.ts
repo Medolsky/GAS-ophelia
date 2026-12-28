@@ -1,7 +1,7 @@
 // apps/bot/src/workers/outbox-poller.ts
-// Polls apps/api notification outbox and dispatches formatted embeds to Discord channels
+// Polls apps/api notification outbox and dispatches formatted embeds to per-gang Discord channels
 
-import type { Client, TextBasedChannel } from 'discord.js';
+import type { Client, EmbedBuilder, Message, TextBasedChannel } from 'discord.js';
 import { formatDuration, formatWibDateTime } from '@gas/shared';
 import { gasApiRequest } from '../client/api-client.js';
 import { botEnv } from '../config/env.js';
@@ -9,6 +9,7 @@ import { baseEmbed, COLORS } from '../embeds/formatters.js';
 
 interface OutboxItem {
   id: string;
+  gangId?: string | null;
   category: string;
   discordChannelId: string;
   mentionRoleId: string | null;
@@ -16,8 +17,83 @@ interface OutboxItem {
   payloadJson: Record<string, unknown>;
 }
 
-function buildNotificationEmbed(item: OutboxItem) {
+interface RosterMemberPayload {
+  characterName: string;
+  citizenId: string;
+  gradeName: string;
+  isOnline: boolean;
+  todayPlaytimeSec: number;
+  weekPlaytimeSec: number;
+  totalPlaytimeSec: number;
+}
+
+function parseHexColor(hex: unknown): number {
+  if (typeof hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(hex)) {
+    return parseInt(hex.slice(1), 16);
+  }
+  return COLORS.COBALT;
+}
+
+function buildGangRosterEmbeds(item: OutboxItem): EmbedBuilder[] {
   const p = item.payloadJson;
+  const color = parseHexColor(p.colorHex);
+  const members = Array.isArray(p.members) ? (p.members as RosterMemberPayload[]) : [];
+  const onlineCount = typeof p.onlineCount === 'number' ? p.onlineCount : 0;
+  const totalMembers = typeof p.totalMembers === 'number' ? p.totalMembers : members.length;
+  const totalToday = typeof p.totalTodayPlaytimeSec === 'number' ? p.totalTodayPlaytimeSec : 0;
+  const totalWeek = typeof p.totalWeekPlaytimeSec === 'number' ? p.totalWeekPlaytimeSec : 0;
+  const totalAll = typeof p.totalAllTimePlaytimeSec === 'number' ? p.totalAllTimePlaytimeSec : 0;
+  const periodLabel = typeof p.periodLabel === 'string' ? p.periodLabel : 'Live Roster & Playtime';
+
+  const summaryHeader = [
+    `**${periodLabel}**`,
+    `Online: **${onlineCount} / ${totalMembers}** · Hari ini: \`${formatDuration(totalToday)}\` · Minggu: \`${formatDuration(totalWeek)}\` · Total: \`${formatDuration(totalAll)}\``,
+  ].join('\n');
+
+  if (members.length === 0) {
+    return [
+      baseEmbed(item.title, color).setDescription(
+        `${summaryHeader}\n\nBelum ada pemegang kunci gang terdeteksi di server FiveM.`
+      ),
+    ];
+  }
+
+  // Keep total combined embed characters safely under Discord's 6,000-character message limit
+  const MAX_DISPLAY = 50;
+  const shown = members.slice(0, MAX_DISPLAY);
+  const hiddenCount = members.length - shown.length;
+
+  const lines = shown.map((m, idx) => {
+    const num = String(idx + 1).padStart(2, '0');
+    const tag = m.isOnline ? '[ON]' : '[OFF]';
+    return `\`${num}.\` ${tag} **${m.characterName}** · ${m.gradeName} — Hari \`${formatDuration(m.todayPlaytimeSec)}\` · Minggu \`${formatDuration(m.weekPlaytimeSec)}\` · Total \`${formatDuration(m.totalPlaytimeSec)}\``;
+  });
+
+  if (hiddenCount > 0) {
+    lines.push(`\n*... dan ${hiddenCount} anggota lainnya (lihat daftar lengkap di Web Dashboard).*`);
+  }
+
+  const embeds: EmbedBuilder[] = [];
+  const CHUNK_SIZE = 25;
+  for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
+    const chunk = lines.slice(i, i + CHUNK_SIZE);
+    const isFirst = i === 0;
+    const title = isFirst
+      ? item.title
+      : `${item.title} (Lanjutan ${Math.floor(i / CHUNK_SIZE) + 1})`;
+    const body = isFirst ? `${summaryHeader}\n\n${chunk.join('\n')}` : chunk.join('\n');
+    embeds.push(baseEmbed(title, color).setDescription(body.slice(0, 4000)));
+  }
+
+  return embeds;
+}
+
+function buildNotificationEmbeds(item: OutboxItem): EmbedBuilder[] {
+  const p = item.payloadJson;
+  if (p.boardType === 'GANG_ROSTER_BOARD') {
+    return buildGangRosterEmbeds(item);
+  }
+
   let color: number = COLORS.COBALT;
 
   if (item.category === 'BRIDGE_OFFLINE' || item.category === 'API_ERROR') color = COLORS.ROSE;
@@ -31,7 +107,7 @@ function buildNotificationEmbed(item: OutboxItem) {
       .slice(0, 25)
       .map((x) => `• **${x.characterName}** (${x.gangLabel}) — ${formatWibDateTime(x.timestamp)}`);
     embed.setDescription(lines.join('\n') || 'Tidak ada item.');
-    return embed;
+    return [embed];
   }
 
   if (item.category === 'DAILY_REPORT' && Array.isArray(p.gangs)) {
@@ -39,7 +115,7 @@ function buildNotificationEmbed(item: OutboxItem) {
       p.gangs as Array<{ gangLabel: string; present: number; total: number; playtime: string; rate: string }>
     ).map((g) => `• **${g.gangLabel}** — Hadir ${g.present}/${g.total} (${g.rate}) · Playtime: ${g.playtime}`);
     embed.setDescription(lines.join('\n') || 'Belum ada aktivitas pada periode ini.');
-    return embed;
+    return [embed];
   }
 
   if (item.category === 'INACTIVE_ALERT' && Array.isArray(p.members)) {
@@ -47,7 +123,7 @@ function buildNotificationEmbed(item: OutboxItem) {
       p.members as Array<{ tier: string; characterName: string; gangLabel: string; inactiveDays: number }>
     ).map((m) => `• **[${m.tier}]** ${m.characterName} (${m.gangLabel}) — ${m.inactiveDays} hari pasif`);
     embed.setDescription(lines.join('\n'));
-    return embed;
+    return [embed];
   }
 
   const fields = Object.entries(p)
@@ -59,7 +135,7 @@ function buildNotificationEmbed(item: OutboxItem) {
     }));
 
   if (fields.length > 0) embed.addFields(fields);
-  return embed;
+  return [embed];
 }
 
 export function startOutboxPoller(client: Client) {
@@ -73,37 +149,74 @@ export function startOutboxPoller(client: Client) {
       for (const item of items) {
         try {
           const content = item.mentionRoleId ? `<@&${item.mentionRoleId}>` : undefined;
-          const embed = buildNotificationEmbed(item);
+          const embeds = buildNotificationEmbeds(item);
+          const isGangScoped = Boolean(item.gangId);
+          const updateInPlace =
+            item.payloadJson?.boardType === 'GANG_ROSTER_BOARD' &&
+            item.payloadJson?.updateInPlace === true;
+          const existingMessageId =
+            typeof item.payloadJson?.existingMessageId === 'string'
+              ? item.payloadJson.existingMessageId
+              : null;
+
           let delivered = false;
+          let discordMessageId: string | undefined;
+
           try {
             const channel = await client.channels.fetch(item.discordChannelId);
             if (channel && channel.isTextBased() && 'send' in channel) {
-              await (channel as TextBasedChannel & { send: Function }).send({
-                content,
-                embeds: [embed],
-              });
-              delivered = true;
+              const textChannel = channel as TextBasedChannel & {
+                send: (opts: { content?: string; embeds: EmbedBuilder[] }) => Promise<Message>;
+                messages: { fetch: (id: string) => Promise<Message> };
+              };
+
+              if (updateInPlace && existingMessageId) {
+                try {
+                  const existingMsg = await textChannel.messages.fetch(existingMessageId);
+                  await existingMsg.edit({ content, embeds });
+                  discordMessageId = existingMsg.id;
+                  delivered = true;
+                } catch {
+                  // Previous board message deleted or inaccessible — post a fresh board message
+                }
+              }
+
+              if (!delivered) {
+                const sent = await textChannel.send({ content, embeds });
+                discordMessageId = sent.id;
+                delivered = true;
+              }
             }
-          } catch {
-            // Fall back to configured webhook if direct channel send fails
+          } catch (channelErr) {
+            if (isGangScoped) {
+              throw new Error(
+                `Gagal mengirim ke room gang ${item.discordChannelId}: ${
+                  channelErr instanceof Error ? channelErr.message : 'Channel tidak dapat diakses bot'
+                }`
+              );
+            }
           }
-          if (!delivered && botEnv.DISCORD_WEBHOOK_URL) {
+
+          // Strict per-gang isolation: NEVER fall back to global webhook for gang-scoped messages
+          if (!delivered && !isGangScoped && botEnv.DISCORD_WEBHOOK_URL) {
             const whRes = await fetch(botEnv.DISCORD_WEBHOOK_URL, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ content, embeds: [embed.toJSON()] }),
+              body: JSON.stringify({ content, embeds: embeds.map((e) => e.toJSON()) }),
             });
             if (!whRes.ok) {
               throw new Error(`Webhook dispatch gagal (HTTP ${whRes.status}).`);
             }
             delivered = true;
           }
+
           if (!delivered) {
             throw new Error(`Channel ${item.discordChannelId} tidak dapat dikirimi pesan teks.`);
           }
+
           await gasApiRequest(`/discord/bot/outbox/${item.id}/ack`, {
             method: 'POST',
-            body: { success: true },
+            body: { success: true, ...(discordMessageId ? { discordMessageId } : {}) },
           });
         } catch (sendErr) {
           await gasApiRequest(`/discord/bot/outbox/${item.id}/ack`, {

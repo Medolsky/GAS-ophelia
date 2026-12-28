@@ -24,6 +24,7 @@ import {
   syncSessionDailySegments,
 } from '../attendance/attendance.engine.js';
 import { dispatchDiscordNotification } from '../discord/notification.service.js';
+import { enqueueGangRosterBoard } from '../discord/gang-board.service.js';
 
 async function upsertPlayerAndIdentifiers(
   tx: Prisma.TransactionClient,
@@ -747,6 +748,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
 
     for (const gid of touchedGangIds) {
       await recomputeDailyAttendanceForGang(server.id, gid, todayStr);
+      await enqueueGangRosterBoard(gid, { updateInPlace: true }).catch(() => {});
     }
 
     await prisma.bridgeInstance.updateMany({

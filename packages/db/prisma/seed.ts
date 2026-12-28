@@ -410,7 +410,6 @@ async function main() {
     },
   ];
 
-  const defaultDiscordChannelId = '1557251046093492264';
   for (const g of opheliaGangs) {
     const gangRow = await prisma.gang.upsert({
       where: { serverId_gangKey: { serverId: server.id, gangKey: g.gangKey } },
@@ -418,7 +417,6 @@ async function main() {
         label: g.label,
         colorHex: g.colorHex,
         discordRoleId: g.discordRoleId,
-        discordChannelId: defaultDiscordChannelId,
       },
       create: {
         serverId: server.id,
@@ -427,7 +425,7 @@ async function main() {
         colorHex: g.colorHex,
         monitoringEnabled: true,
         discordRoleId: g.discordRoleId,
-        discordChannelId: defaultDiscordChannelId,
+        discordChannelId: null,
       },
     });
 
@@ -445,18 +443,19 @@ async function main() {
     }
   }
 
-  // Default global Discord notification routing to OPHELIA-GAS channel
+  // Global Discord notification defaults (connect/disconnect spam disabled by default; per-gang rooms handle roster boards)
+  const defaultDiscordChannelId = '1557251046093492264';
   const defaultNotifCategories = [
-    { category: 'PLAYER_LOGIN', batchIntervalSec: 300 },
-    { category: 'PLAYER_LOGOUT', batchIntervalSec: 300 },
-    { category: 'GANG_CHANGE', batchIntervalSec: 0 },
-    { category: 'GANG_MEMBER_ADDED', batchIntervalSec: 0 },
-    { category: 'DAILY_REPORT', batchIntervalSec: 0 },
-    { category: 'WEEKLY_REPORT', batchIntervalSec: 0 },
-    { category: 'MONTHLY_REPORT', batchIntervalSec: 0 },
-    { category: 'INACTIVE_ALERT', batchIntervalSec: 0 },
-    { category: 'BRIDGE_OFFLINE', batchIntervalSec: 0 },
-    { category: 'BRIDGE_RECONNECTED', batchIntervalSec: 0 },
+    { category: 'PLAYER_LOGIN', isEnabled: false, batchIntervalSec: 300 },
+    { category: 'PLAYER_LOGOUT', isEnabled: false, batchIntervalSec: 300 },
+    { category: 'GANG_CHANGE', isEnabled: false, batchIntervalSec: 0 },
+    { category: 'GANG_MEMBER_ADDED', isEnabled: false, batchIntervalSec: 0 },
+    { category: 'DAILY_REPORT', isEnabled: true, batchIntervalSec: 0 },
+    { category: 'WEEKLY_REPORT', isEnabled: true, batchIntervalSec: 0 },
+    { category: 'MONTHLY_REPORT', isEnabled: true, batchIntervalSec: 0 },
+    { category: 'INACTIVE_ALERT', isEnabled: true, batchIntervalSec: 0 },
+    { category: 'BRIDGE_OFFLINE', isEnabled: true, batchIntervalSec: 0 },
+    { category: 'BRIDGE_RECONNECTED', isEnabled: false, batchIntervalSec: 0 },
   ] as const;
 
   for (const n of defaultNotifCategories) {
@@ -468,14 +467,18 @@ async function main() {
           category: n.category,
         },
       },
-      update: { discordChannelId: defaultDiscordChannelId, isEnabled: true, batchIntervalSec: n.batchIntervalSec },
+      update: {
+        discordChannelId: defaultDiscordChannelId,
+        isEnabled: n.isEnabled,
+        batchIntervalSec: n.batchIntervalSec,
+      },
       create: {
         serverId: server.id,
         gangId: null,
         scopeKey: 'GLOBAL',
         category: n.category,
         discordChannelId: defaultDiscordChannelId,
-        isEnabled: true,
+        isEnabled: n.isEnabled,
         batchIntervalSec: n.batchIntervalSec,
       },
     });

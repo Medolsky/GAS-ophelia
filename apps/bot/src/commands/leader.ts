@@ -28,18 +28,24 @@ export const leaderCommands: BotCommand[] = [
             gangLabel: string;
             gradeName: string;
             isOnline: boolean;
+            todayPlaytimeSec: number;
+            weekPlaytimeSec: number;
+            totalPlaytimeSec: number;
           }>
         >(`/discord/bot/gang-members${q}`, { discordUserId: interaction.user.id });
 
         const lines = members
-          .slice(0, 25)
+          .slice(0, 35)
           .map(
-            (m) =>
-              `• [${m.isOnline ? 'ON' : 'OFF'}] **${m.characterName}** (\`${m.citizenId}\`) — ${m.gangLabel} · ${m.gradeName}`
+            (m, i) =>
+              `\`${String(i + 1).padStart(2, '0')}.\` [${m.isOnline ? 'ON' : 'OFF'}] **${m.characterName}** · ${m.gangLabel} (${m.gradeName}) — Hari \`${formatDuration(m.todayPlaytimeSec)}\` · Minggu \`${formatDuration(m.weekPlaytimeSec)}\` · Total \`${formatDuration(m.totalPlaytimeSec)}\``
           );
 
-        const embed = baseEmbed(`Anggota Gang (${members.length})`).setDescription(
-          lines.join('\n') || 'Belum ada anggota terdeteksi.'
+        const extra =
+          members.length > 35 ? `\n*... dan ${members.length - 35} anggota lainnya di Web Dashboard.*` : '';
+
+        const embed = baseEmbed(`Daftar Pemegang Gang & Playtime (${members.length})`).setDescription(
+          lines.length > 0 ? `${lines.join('\n')}${extra}` : 'Belum ada anggota terdeteksi.'
         );
         await interaction.editReply({ embeds: [embed] });
       } catch (err) {
