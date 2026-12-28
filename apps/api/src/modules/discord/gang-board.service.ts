@@ -131,7 +131,7 @@ export async function buildGangRosterBoardPayload(
     discordRoleId: gang.discordRoleId,
     existingMessageId: gang.discordRosterMessageId,
     updateInPlace: options.updateInPlace ?? true,
-    periodLabel: options.periodLabel ?? `Live Roster & Playtime (${todayWib} WIB)`,
+    periodLabel: options.periodLabel ?? 'Live Roster & Playtime',
     todayWib,
     onlineCount: members.filter((m) => m.isOnline).length,
     totalMembers: members.length,
