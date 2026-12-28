@@ -154,12 +154,13 @@ async function main() {
     },
   });
 
-  // 6. OPHELIA / Qbox Gangs, Grades, & Discord Role Bindings
+  // 6. OPHELIA / Qbox Gangs, Grades, & Discord Role / Room Chat Bindings
   const opheliaGangs: Array<{
     gangKey: string;
     label: string;
     colorHex: string;
     discordRoleId: string | null;
+    discordChannelId?: string | null;
     grades: Array<{ level: number; name: string; isBoss?: boolean }>;
   }> = [
     {
@@ -195,6 +196,7 @@ async function main() {
       label: 'CRIMSON',
       colorHex: '#ff0000',
       discordRoleId: '1555554460904718427',
+      discordChannelId: '1556669075688661082',
       grades: [
         { level: 1, name: 'YOUNG BLOODS' },
         { level: 2, name: 'HOMIES' },
@@ -222,6 +224,7 @@ async function main() {
       label: 'WBP',
       colorHex: '#7807a5',
       discordRoleId: '1556662518166855730',
+      discordChannelId: '1562156330985197650',
       grades: [
         { level: 1, name: 'YB' },
         { level: 2, name: 'SOULDIER' },
@@ -248,6 +251,7 @@ async function main() {
       label: 'RUTHLESS MC',
       colorHex: '#ad9470',
       discordRoleId: '1527307245925437542',
+      discordChannelId: '1570327823271596134',
       grades: [
         { level: 1, name: 'Member' },
         { level: 2, name: 'Road Captain' },
@@ -274,6 +278,7 @@ async function main() {
       label: 'Caferacer Batavia',
       colorHex: '#1abc9c',
       discordRoleId: '1555555425968070776',
+      discordChannelId: '1569701063928455168',
       grades: [
         { level: 0, name: 'Prospect' },
         { level: 1, name: 'Originally' },
@@ -289,6 +294,7 @@ async function main() {
       label: 'ELITE GLOBAL',
       colorHex: '#905a38',
       discordRoleId: '1556662471144509481',
+      discordChannelId: '1576147115497885706',
       grades: [
         { level: 0, name: 'Soldato' },
         { level: 1, name: 'Caporegime' },
@@ -417,6 +423,7 @@ async function main() {
         label: g.label,
         colorHex: g.colorHex,
         discordRoleId: g.discordRoleId,
+        ...(g.discordChannelId ? { discordChannelId: g.discordChannelId } : {}),
       },
       create: {
         serverId: server.id,
@@ -425,7 +432,7 @@ async function main() {
         colorHex: g.colorHex,
         monitoringEnabled: true,
         discordRoleId: g.discordRoleId,
-        discordChannelId: null,
+        discordChannelId: g.discordChannelId ?? null,
       },
     });
 
