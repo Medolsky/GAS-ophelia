@@ -47,7 +47,7 @@ function buildGangRosterEmbeds(item: OutboxItem): EmbedBuilder[] {
 
   const summaryHeader = [
     `**${periodLabel}**`,
-    `Online: **${onlineCount} / ${totalMembers}** · Hari ini: \`${formatDuration(totalToday)}\` · Minggu: \`${formatDuration(totalWeek)}\` · Total: \`${formatDuration(totalAll)}\``,
+    `Total Anggota: **${totalMembers}** (${onlineCount} Online) · Total Playtime Gang: \`${formatDuration(totalAll)}\``,
   ].join('\n');
 
   if (members.length === 0) {
@@ -59,14 +59,13 @@ function buildGangRosterEmbeds(item: OutboxItem): EmbedBuilder[] {
   }
 
   // Keep total combined embed characters safely under Discord's 6,000-character message limit
-  const MAX_DISPLAY = 50;
+  const MAX_DISPLAY = 60;
   const shown = members.slice(0, MAX_DISPLAY);
   const hiddenCount = members.length - shown.length;
 
   const lines = shown.map((m, idx) => {
     const num = String(idx + 1).padStart(2, '0');
-    const tag = m.isOnline ? '[ON]' : '[OFF]';
-    return `\`${num}.\` ${tag} **${m.characterName}** · ${m.gradeName} — Hari \`${formatDuration(m.todayPlaytimeSec)}\` · Minggu \`${formatDuration(m.weekPlaytimeSec)}\` · Total \`${formatDuration(m.totalPlaytimeSec)}\``;
+    return `\`${num}.\` **${m.characterName}** — Playtime: \`${formatDuration(m.totalPlaytimeSec)}\` (Hari ini: \`${formatDuration(m.todayPlaytimeSec)}\`)`;
   });
 
   if (hiddenCount > 0) {
@@ -74,7 +73,7 @@ function buildGangRosterEmbeds(item: OutboxItem): EmbedBuilder[] {
   }
 
   const embeds: EmbedBuilder[] = [];
-  const CHUNK_SIZE = 25;
+  const CHUNK_SIZE = 30;
   for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
     const chunk = lines.slice(i, i + CHUNK_SIZE);
     const isFirst = i === 0;
