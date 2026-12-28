@@ -34,20 +34,48 @@ function parseHexColor(hex: unknown): number {
   return COLORS.COBALT;
 }
 
+function formatPlaytimeCell(sec: number): string {
+  if (!sec || sec <= 0) return '0m';
+  return formatDuration(sec);
+}
+
+function fitText(text: string, width: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= width) return clean.padEnd(width, ' ');
+  return `${clean.slice(0, width - 1)}…`;
+}
+
+function buildAlignedTable(rows: RosterMemberPayload[], startIndex: number): string {
+  const COL_NO = 2;
+  const COL_NAME = 24;
+  const COL_TODAY = 9;
+  const COL_TOTAL = 9;
+
+  const header = `${'No'.padEnd(COL_NO)}  ${'Nama'.padEnd(COL_NAME)}  ${'Hari Ini'.padStart(COL_TODAY)}  ${'Total'.padStart(COL_TOTAL)}`;
+  const divider = '─'.repeat(header.length);
+  const body = rows.map((m, idx) => {
+    const no = String(startIndex + idx + 1).padStart(COL_NO, '0');
+    const name = fitText(m.characterName, COL_NAME);
+    const today = formatPlaytimeCell(m.todayPlaytimeSec).padStart(COL_TODAY, ' ');
+    const total = formatPlaytimeCell(m.totalPlaytimeSec).padStart(COL_TOTAL, ' ');
+    return `${no}  ${name}  ${today}  ${total}`;
+  });
+
+  return ['```text', header, divider, ...body, '```'].join('\n');
+}
+
 function buildGangRosterEmbeds(item: OutboxItem): EmbedBuilder[] {
   const p = item.payloadJson;
   const color = parseHexColor(p.colorHex);
   const members = Array.isArray(p.members) ? (p.members as RosterMemberPayload[]) : [];
   const onlineCount = typeof p.onlineCount === 'number' ? p.onlineCount : 0;
   const totalMembers = typeof p.totalMembers === 'number' ? p.totalMembers : members.length;
-  const totalToday = typeof p.totalTodayPlaytimeSec === 'number' ? p.totalTodayPlaytimeSec : 0;
-  const totalWeek = typeof p.totalWeekPlaytimeSec === 'number' ? p.totalWeekPlaytimeSec : 0;
   const totalAll = typeof p.totalAllTimePlaytimeSec === 'number' ? p.totalAllTimePlaytimeSec : 0;
   const periodLabel = typeof p.periodLabel === 'string' ? p.periodLabel : 'Live Roster & Playtime';
 
   const summaryHeader = [
     `**${periodLabel}**`,
-    `Total Anggota: **${totalMembers}** (${onlineCount} Online) · Total Playtime Gang: \`${formatDuration(totalAll)}\``,
+    `Anggota: **${totalMembers}** (${onlineCount} Online)  ·  Total Playtime: **${formatPlaytimeCell(totalAll)}**`,
   ].join('\n');
 
   if (members.length === 0) {
@@ -63,24 +91,23 @@ function buildGangRosterEmbeds(item: OutboxItem): EmbedBuilder[] {
   const shown = members.slice(0, MAX_DISPLAY);
   const hiddenCount = members.length - shown.length;
 
-  const lines = shown.map((m, idx) => {
-    const num = String(idx + 1).padStart(2, '0');
-    return `\`${num}.\` **${m.characterName}** — Playtime: \`${formatDuration(m.totalPlaytimeSec)}\` (Hari ini: \`${formatDuration(m.todayPlaytimeSec)}\`)`;
-  });
-
-  if (hiddenCount > 0) {
-    lines.push(`\n*... dan ${hiddenCount} anggota lainnya (lihat daftar lengkap di Web Dashboard).*`);
-  }
-
   const embeds: EmbedBuilder[] = [];
   const CHUNK_SIZE = 30;
-  for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
-    const chunk = lines.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < shown.length; i += CHUNK_SIZE) {
+    const chunk = shown.slice(i, i + CHUNK_SIZE);
     const isFirst = i === 0;
+    const isLast = i + CHUNK_SIZE >= shown.length;
     const title = isFirst
       ? item.title
       : `${item.title} (Lanjutan ${Math.floor(i / CHUNK_SIZE) + 1})`;
-    const body = isFirst ? `${summaryHeader}\n\n${chunk.join('\n')}` : chunk.join('\n');
+    const tableBlock = buildAlignedTable(chunk, i);
+    const extraNote =
+      isLast && hiddenCount > 0
+        ? `\n*... dan ${hiddenCount} anggota lainnya (lihat lengkap di Web Dashboard).*`
+        : '';
+    const body = isFirst
+      ? `${summaryHeader}\n${tableBlock}${extraNote}`
+      : `${tableBlock}${extraNote}`;
     embeds.push(baseEmbed(title, color).setDescription(body.slice(0, 4000)));
   }
 

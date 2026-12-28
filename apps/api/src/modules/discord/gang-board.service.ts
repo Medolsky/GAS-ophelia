@@ -117,8 +117,8 @@ export async function buildGangRosterBoardPayload(
     })
     .sort((a, b) => {
       if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
-      if (b.weekPlaytimeSec !== a.weekPlaytimeSec) return b.weekPlaytimeSec - a.weekPlaytimeSec;
-      if (b.gradeLevel !== a.gradeLevel) return b.gradeLevel - a.gradeLevel;
+      if (b.totalPlaytimeSec !== a.totalPlaytimeSec) return b.totalPlaytimeSec - a.totalPlaytimeSec;
+      if (b.todayPlaytimeSec !== a.todayPlaytimeSec) return b.todayPlaytimeSec - a.todayPlaytimeSec;
       return a.characterName.localeCompare(b.characterName);
     });
 
