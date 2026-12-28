@@ -165,7 +165,7 @@ export async function enqueueGangRosterBoard(
   });
   if (!payload) return { queued: false, reason: 'EMPTY_PAYLOAD' };
 
-  const title = `${options.titlePrefix ?? 'Roster & Playtime Gang'} — ${gang.label}`;
+  const title = options.titlePrefix ? `${options.titlePrefix} — ${gang.label}` : gang.label;
   const category: NotificationCategory = options.category ?? 'DAILY_REPORT';
 
   // Coalesce pending live-board updates for the same gang so outbox never piles up
