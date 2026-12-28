@@ -144,7 +144,9 @@ export default function LoginPage() {
             <Link href="/forgot-password" className="hover:text-[var(--text-primary)] underline-offset-4 hover:underline">
               Lupa kata sandi?
             </Link>
-            <span className="font-mono">Lockout: 5 percobaan</span>
+            <Link href="/playtime" className="font-medium text-[var(--accent-primary)] underline-offset-4 hover:underline">
+              Lihat Playtime (Tanpa Login)
+            </Link>
           </div>
         </div>
       </div>

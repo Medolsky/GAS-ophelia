@@ -18,6 +18,7 @@ import { sessionsRoutes } from './modules/sessions/sessions.routes.js';
 import { reportsRoutes } from './modules/reports/reports.routes.js';
 import { discordRoutes } from './modules/discord/discord.routes.js';
 import { adminRoutes } from './modules/admin/admin.routes.js';
+import { publicRoutes } from './modules/public/public.routes.js';
 
 export function buildApp() {
   const app = Fastify({
@@ -88,6 +89,7 @@ export function buildApp() {
       await v1.register(reportsRoutes);
       await v1.register(discordRoutes);
       await v1.register(adminRoutes);
+      await v1.register(publicRoutes);
     },
     { prefix: '/api/v1' }
   );

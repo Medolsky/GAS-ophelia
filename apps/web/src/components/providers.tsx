@@ -84,6 +84,7 @@ function AuthAndLiveProvider({ children }: { children: React.ReactNode }) {
       source.addEventListener('session.started', invalidateLive);
       source.addEventListener('session.closed', invalidateLive);
       source.addEventListener('gang.switched', invalidateLive);
+      source.addEventListener('gangs.synced', invalidateLive);
       source.addEventListener('bridge.status', () => {
         qc.invalidateQueries({ queryKey: ['dashboard'] });
         qc.invalidateQueries({ queryKey: ['servers'] });
@@ -99,7 +100,7 @@ function AuthAndLiveProvider({ children }: { children: React.ReactNode }) {
   const logout = async () => {
     await apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
     qc.clear();
-    window.location.href = '/login';
+    window.location.href = '/';
   };
 
   return (

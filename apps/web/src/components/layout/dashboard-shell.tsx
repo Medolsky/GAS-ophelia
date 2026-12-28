@@ -27,6 +27,7 @@ import {
 } from '@phosphor-icons/react';
 import { PERMISSIONS } from '@gas/shared';
 import { useAuth, useTheme } from '@/components/providers';
+import { PublicPlaytimeBoard } from '@/components/public/public-playtime-board';
 import { Button } from '@/components/ui/primitives';
 
 interface NavItem {
@@ -76,15 +77,21 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const { theme, toggleTheme } = useTheme();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
+  const isPublicHome = pathname === '/';
+
   useEffect(() => {
-    if (!isLoading && !user) {
+    if (!isLoading && !user && !isPublicHome) {
       router.replace('/login');
     }
-  }, [isLoading, user, router]);
+  }, [isLoading, user, isPublicHome, router]);
 
   useEffect(() => {
     setDrawerOpen(false);
   }, [pathname]);
+
+  if (!isLoading && !user && isPublicHome) {
+    return <PublicPlaytimeBoard />;
+  }
 
   if (isLoading || !user) {
     return (
@@ -156,7 +163,13 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
         {renderNav()}
 
-        <div className="border-t border-[var(--border-subtle)] p-3">
+        <div className="border-t border-[var(--border-subtle)] p-3 space-y-2.5">
+          <Link
+            href="/playtime"
+            className="flex items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+          >
+            Lihat Board Publik (Player)
+          </Link>
           <div className="flex items-center justify-between gap-2 px-1">
             <div className="min-w-0">
               <p className="truncate text-xs font-medium text-[var(--text-primary)]">
