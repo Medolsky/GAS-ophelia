@@ -51,12 +51,15 @@ local function registerQboxEventListeners()
     end)
 
     -- Qbox v1.20+ native group/gang update event (AddPlayerToGang / RemovePlayerFromGang / SetPlayerPrimaryGang)
-    AddEventHandler('qbx_core:server:onGroupUpdate', function(argSrc, _groupName, _groupGrade)
+    AddEventHandler('qbx_core:server:onGroupUpdate', function(argSrc, groupName, _groupGrade)
         local target = resolveSourceFromPlayerOrArg(argSrc, source)
         if target and target > 0 then
             SetTimeout(150, function()
                 GAS.Sessions.HandleGangUpdate(target, nil)
             end)
+        end
+        if type(groupName) == 'string' and groupName ~= '' and groupName:lower() ~= 'none' then
+            GAS.GangDetector.SyncSingleGangRoster(groupName)
         end
     end)
 
@@ -66,6 +69,36 @@ local function registerQboxEventListeners()
         if target and target > 0 then
             GAS.Sessions.HandleGangUpdate(target, gang)
         end
+        if type(gang) == 'table' and type(gang.name) == 'string' then
+            GAS.GangDetector.SyncSingleGangRoster(gang.name)
+        end
+    end)
+
+    -- Auto-detect new gangs added dynamically via Qbox exports or when qbx_core restarts
+    AddEventHandler('onResourceStart', function(resName)
+        if resName == 'qbx_core' then
+            GAS.Log('INFO', 'Detected qbx_core restart — auto-syncing updated gangs & rosters...')
+            SetTimeout(3000, function()
+                GAS.GangDetector.SyncQboxGangs(function()
+                    GAS.GangDetector.FetchRemoteConfig(true, function()
+                        GAS.GangDetector.SyncQboxRoster()
+                    end)
+                end, false)
+            end)
+        end
+    end)
+
+    AddEventHandler('qbx_core:server:onGangsUpdate', function()
+        GAS.Log('INFO', 'Detected Qbox gangs catalog update — auto-syncing...')
+        SetTimeout(1000, function()
+            GAS.GangDetector.SyncQboxGangs(function(_ok, changed)
+                if changed then
+                    GAS.GangDetector.FetchRemoteConfig(true, function()
+                        GAS.GangDetector.SyncQboxRoster()
+                    end)
+                end
+            end, true)
+        end)
     end)
 
     -- Player disconnected from FiveM server
@@ -172,11 +205,22 @@ CreateThread(function()
         GAS.Recovery.StartCheckpointLoop()
         GAS.Sessions.StartOnlineScannerLoop()
 
-        -- Refresh full offline+online gang roster every 10 minutes
+        -- Periodic auto-discovery loop (every 2 minutes):
+        -- 1. Detects newly added gang keys/grades in Qbox scripts automatically
+        -- 2. Reconciles newly added AND removed gang holders (online + offline)
         CreateThread(function()
             while true do
-                Wait(10 * 60 * 1000)
-                GAS.GangDetector.SyncQboxRoster()
+                Wait(2 * 60 * 1000)
+                GAS.GangDetector.SyncQboxGangs(function(_ok, changed)
+                    if changed then
+                        GAS.Log('INFO', 'Auto-detected new/updated gang key in Qbox! Refreshing config & full roster...')
+                        GAS.GangDetector.FetchRemoteConfig(true, function()
+                            GAS.GangDetector.SyncQboxRoster()
+                        end)
+                    else
+                        GAS.GangDetector.SyncQboxRoster()
+                    end
+                end, true)
             end
         end)
     end)

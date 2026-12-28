@@ -14,7 +14,7 @@
 ]]
 
 GAS = GAS or {}
-GAS.Version = '1.0.0'
+GAS.Version = '1.1.0'
 
 local function trimSlash(url)
     return (url:gsub('/+$', ''))

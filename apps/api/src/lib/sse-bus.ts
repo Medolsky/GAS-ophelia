@@ -6,6 +6,7 @@ export type LiveEventName =
   | 'session.started'
   | 'session.closed'
   | 'gang.switched'
+  | 'gangs.synced'
   | 'bridge.status'
   | 'exemption.updated';
 

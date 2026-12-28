@@ -95,6 +95,7 @@ export const bridgeGangsSyncSchema = z.object({
 
 export const bridgeRosterSyncSchema = z.object({
   serverSlug: z.string().min(1).max(64),
+  reconcileGangKey: z.string().min(1).max(64).optional(),
   members: z
     .array(
       z.object({

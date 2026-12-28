@@ -16,7 +16,9 @@ local lastEtag = nil
 local autoDiscoverGangs = true
 local monitoredGangs = {} -- [gangKey: lowercase] = { id, gangKey, label, monitoringEnabled, isArchived, minAttendanceMinutes }
 local qboxCatalogCache = {} -- [gangKey: lowercase] = { label, grades = { [level] = { name, isboss } } }
+local lastCatalogSignature = nil
 local lastRosterCount = 0
+local pendingSingleSyncTimers = {}
 
 function GAS.GangDetector.GetConfigVersion()
     return remoteConfigVersion
@@ -113,26 +115,29 @@ function GAS.GangDetector.GetMonitoredCount()
     return c
 end
 
--- Pulls every gang + grade defined in qbx_core/shared/gangs.lua and syncs to GAS Backend
-function GAS.GangDetector.SyncQboxGangs(callback)
+-- Pulls every gang + grade defined in qbx_core/shared/gangs.lua (or added dynamically via CreateGangs)
+-- When onlyIfChanged == true, skips HTTP upload if the Qbox gang catalog has not changed.
+function GAS.GangDetector.SyncQboxGangs(callback, onlyIfChanged)
     local ok, qboxGangs = pcall(function()
         return exports.qbx_core:GetGangs()
     end)
 
     if not ok or type(qboxGangs) ~= 'table' then
         GAS.Log('WARN', 'exports.qbx_core:GetGangs() unavailable; gangs will auto-discover as players load.')
-        if callback then callback(false) end
+        if callback then callback(false, false) end
         return
     end
 
     local payloadList = {}
-    qboxCatalogCache = {}
+    local sigParts = {}
+    local freshCache = {}
 
     for rawKey, gangDef in pairs(qboxGangs) do
         local gangKey = tostring(rawKey):lower()
         if gangKey ~= 'none' and type(gangDef) == 'table' then
             local grades = {}
             local gradeMap = {}
+            local gradeSig = {}
             if type(gangDef.grades) == 'table' then
                 for lvlKey, gInfo in pairs(gangDef.grades) do
                     local lvl = tonumber(lvlKey)
@@ -146,12 +151,15 @@ function GAS.GangDetector.SyncQboxGangs(callback)
                             isBoss = isBoss,
                         }
                         gradeMap[fl] = { name = gName, isboss = isBoss }
+                        gradeSig[#gradeSig + 1] = ('%d:%s:%s'):format(fl, gName, isBoss and '1' or '0')
                     end
                 end
             end
 
+            table.sort(gradeSig)
             local lbl = tostring(gangDef.label or rawKey)
-            qboxCatalogCache[gangKey] = { label = lbl, grades = gradeMap }
+            freshCache[gangKey] = { label = lbl, grades = gradeMap }
+            sigParts[#sigParts + 1] = ('%s=%s[%s]'):format(gangKey, lbl, table.concat(gradeSig, ','))
             payloadList[#payloadList + 1] = {
                 gangKey = gangKey,
                 label = lbl,
@@ -160,8 +168,20 @@ function GAS.GangDetector.SyncQboxGangs(callback)
         end
     end
 
+    table.sort(sigParts)
+    local signature = table.concat(sigParts, '|')
+    local catalogChanged = (lastCatalogSignature ~= nil and signature ~= lastCatalogSignature)
+    qboxCatalogCache = freshCache
+
+    if onlyIfChanged and lastCatalogSignature == signature then
+        if callback then callback(true, false) end
+        return
+    end
+
+    lastCatalogSignature = signature
+
     if #payloadList == 0 then
-        if callback then callback(true) end
+        if callback then callback(true, false) end
         return
     end
 
@@ -169,15 +189,22 @@ function GAS.GangDetector.SyncQboxGangs(callback)
         serverSlug = GAS.Config.ServerSlug,
         gangs = payloadList,
     }, nil, function(reqOk, _status, body)
+        local createdCount = 0
         if reqOk and type(body) == 'table' and type(body.data) == 'table' then
+            createdCount = tonumber(body.data.created) or 0
             GAS.Log('INFO', ('Synced %d Qbox gang(s) to GAS Backend (created=%d, updated=%d).'):format(
                 #payloadList,
-                tonumber(body.data.created) or 0,
+                createdCount,
                 tonumber(body.data.updated) or 0
             ))
         end
-        if callback then callback(reqOk) end
+        if callback then callback(reqOk, catalogChanged or createdCount > 0) end
     end)
+end
+
+function GAS.GangDetector.HasGangInCatalog(gangKey)
+    if type(gangKey) ~= 'string' or gangKey == '' then return false end
+    return qboxCatalogCache[gangKey:lower()] ~= nil
 end
 
 -- Resolves character profile (firstName, lastName, license) for an online or offline Citizen ID via Qbox exports
@@ -209,94 +236,170 @@ local function resolveCitizenProfile(citizenId)
     return citizenId, nil, nil, nil
 end
 
+local function collectGangMembers(gangKey, cat)
+    local members = {}
+    local ok, rows = pcall(function()
+        return exports.qbx_core:GetGroupMembers(gangKey, 'gang')
+    end)
+    if not ok or type(rows) ~= 'table' then
+        return members, false
+    end
+
+    local processed = 0
+    for k, row in pairs(rows) do
+        local cid, rawGrade
+        if type(row) == 'table' then
+            cid = row.citizenid or row.citizenId
+            rawGrade = row.grade
+        elseif type(k) == 'string' then
+            cid = k
+            rawGrade = row
+        end
+        if type(cid) == 'string' and cid ~= '' then
+            local lvl = math.floor(tonumber(rawGrade) or 0)
+            local gInfo = cat.grades and cat.grades[lvl]
+            local gName = (gInfo and gInfo.name) or ('Grade ' .. tostring(lvl))
+            local fullName, fn, ln, license = resolveCitizenProfile(cid)
+
+            members[#members + 1] = {
+                citizenId = cid,
+                characterName = fullName,
+                firstName = fn,
+                lastName = ln,
+                primaryLicense = license,
+                gangKey = gangKey,
+                gangLabel = cat.label,
+                gradeLevel = lvl,
+                gradeName = gName,
+            }
+
+            processed = processed + 1
+            if processed % 10 == 0 then
+                Wait(0) -- Yield to prevent FXServer tick hitch
+            end
+        end
+    end
+
+    return members, true
+end
+
+local function uploadSingleGangRosterSync(gangKey, members)
+    -- When the whole gang fits inside a single 250-member payload, send reconcileGangKey
+    -- so backend automatically detects both newly added AND removed gang key holders.
+    if #members <= 250 then
+        local done = false
+        local membersJson = (#members == 0) and '[]' or json.encode(members)
+        local bodyStr = ('{"serverSlug":%s,"reconcileGangKey":%s,"members":%s}'):format(
+            json.encode(GAS.Config.ServerSlug),
+            json.encode(gangKey),
+            membersJson
+        )
+        GAS.Api.Request('POST', '/bridge/roster/sync', bodyStr, nil, function(reqOk, _status, body)
+            if reqOk and type(body) == 'table' and type(body.data) == 'table' then
+                GAS.Log('DEBUG', ('Synced gang "%s" roster: synced=%d, removed=%d.'):format(
+                    gangKey,
+                    tonumber(body.data.syncedMembers) or #members,
+                    tonumber(body.data.removedMembers) or 0
+                ))
+            end
+            done = true
+        end)
+        local waitMs = 0
+        while not done and waitMs < 15000 do
+            Wait(100)
+            waitMs = waitMs + 100
+        end
+        return
+    end
+
+    local batchSize = 100
+    local idx = 1
+    while idx <= #members do
+        local chunk = {}
+        for j = idx, math.min(idx + batchSize - 1, #members) do
+            chunk[#chunk + 1] = members[j]
+        end
+        idx = idx + batchSize
+
+        local done = false
+        GAS.Api.Request('POST', '/bridge/roster/sync', {
+            serverSlug = GAS.Config.ServerSlug,
+            members = chunk,
+        }, nil, function()
+            done = true
+        end)
+        local waitMs = 0
+        while not done and waitMs < 15000 do
+            Wait(100)
+            waitMs = waitMs + 100
+        end
+    end
+end
+
+-- Syncs one specific gang immediately (debounced) when a gang key is added/removed in FiveM
+function GAS.GangDetector.SyncSingleGangRoster(rawGangKey)
+    if type(rawGangKey) ~= 'string' or rawGangKey == '' then return end
+    local gangKey = rawGangKey:lower()
+    if gangKey == 'none' then return end
+    if pendingSingleSyncTimers[gangKey] then return end
+    pendingSingleSyncTimers[gangKey] = true
+
+    SetTimeout(1500, function()
+        pendingSingleSyncTimers[gangKey] = nil
+        CreateThread(function()
+            local function runUpload()
+                local cat = qboxCatalogCache[gangKey]
+                if not cat or not GAS.GangDetector.IsMonitored(gangKey) then return end
+                local members, ok = collectGangMembers(gangKey, cat)
+                if ok then
+                    uploadSingleGangRosterSync(gangKey, members)
+                end
+            end
+
+            -- If groupName is not in cache, check live Qbox gangs catalog (skips HTTP if unchanged, ignores jobs)
+            if not qboxCatalogCache[gangKey] then
+                GAS.GangDetector.SyncQboxGangs(function(_ok, changed)
+                    if not qboxCatalogCache[gangKey] then return end
+                    if changed then
+                        GAS.GangDetector.FetchRemoteConfig(true, function()
+                            runUpload()
+                        end)
+                    else
+                        runUpload()
+                    end
+                end, true)
+            else
+                runUpload()
+            end
+        end)
+    end)
+end
+
 -- Syncs ALL existing gang key holders (both online & offline) from Qbox GetGroupMembers() in non-blocking chunks
 function GAS.GangDetector.SyncQboxRoster(callback)
     CreateThread(function()
-        local membersToSync = {}
-        local processed = 0
+        local totalSynced = 0
+        local gangsScanned = 0
 
         for gangKey, cat in pairs(qboxCatalogCache) do
             if GAS.GangDetector.IsMonitored(gangKey) then
-                local ok, rows = pcall(function()
-                    return exports.qbx_core:GetGroupMembers(gangKey, 'gang')
-                end)
-
-                if ok and type(rows) == 'table' then
-                    for k, row in pairs(rows) do
-                        local cid, rawGrade
-                        if type(row) == 'table' then
-                            cid = row.citizenid or row.citizenId
-                            rawGrade = row.grade
-                        elseif type(k) == 'string' then
-                            cid = k
-                            rawGrade = row
-                        end
-                        if type(cid) == 'string' and cid ~= '' then
-                            local lvl = math.floor(tonumber(rawGrade) or 0)
-                            local gInfo = cat.grades and cat.grades[lvl]
-                            local gName = (gInfo and gInfo.name) or ('Grade ' .. tostring(lvl))
-                            local fullName, fn, ln, license = resolveCitizenProfile(cid)
-
-                            membersToSync[#membersToSync + 1] = {
-                                citizenId = cid,
-                                characterName = fullName,
-                                firstName = fn,
-                                lastName = ln,
-                                primaryLicense = license,
-                                gangKey = gangKey,
-                                gangLabel = cat.label,
-                                gradeLevel = lvl,
-                                gradeName = gName,
-                            }
-
-                            processed = processed + 1
-                            if processed % 10 == 0 then
-                                Wait(0) -- Yield to prevent FXServer tick hitch
-                            end
-                        end
-                    end
+                local members, ok = collectGangMembers(gangKey, cat)
+                if ok then
+                    gangsScanned = gangsScanned + 1
+                    totalSynced = totalSynced + #members
+                    uploadSingleGangRosterSync(gangKey, members)
                 end
             end
         end
 
-        lastRosterCount = #membersToSync
-        if #membersToSync == 0 then
+        lastRosterCount = totalSynced
+        if totalSynced == 0 then
             GAS.Log('WARN', 'Roster sync found 0 members via exports.qbx_core:GetGroupMembers(). Online players will still be detected live.')
-            if callback then callback(true, 0) end
-            return
+        else
+            GAS.Log('INFO', ('Qbox full gang roster sync complete (%d gang(s), %d member(s) synced).'):format(gangsScanned, totalSynced))
         end
 
-        GAS.Log('INFO', ('Collected %d total gang member(s) from Qbox roster. Uploading in batches...'):format(#membersToSync))
-
-        local batchSize = 50
-        local idx = 1
-        while idx <= #membersToSync do
-            local chunk = {}
-            for j = idx, math.min(idx + batchSize - 1, #membersToSync) do
-                chunk[#chunk + 1] = membersToSync[j]
-            end
-            idx = idx + batchSize
-
-            local done = false
-            GAS.Api.Request('POST', '/bridge/roster/sync', {
-                serverSlug = GAS.Config.ServerSlug,
-                members = chunk,
-            }, nil, function(reqOk, _status, body)
-                if reqOk and type(body) == 'table' and type(body.data) == 'table' then
-                    GAS.Log('DEBUG', ('Uploaded roster batch: synced=%d member(s).'):format(tonumber(body.data.syncedMembers) or #chunk))
-                end
-                done = true
-            end)
-
-            local waitMs = 0
-            while not done and waitMs < 15000 do
-                Wait(100)
-                waitMs = waitMs + 100
-            end
-        end
-
-        GAS.Log('INFO', ('Qbox full gang roster sync complete (%d member(s) synced).'):format(#membersToSync))
-        if callback then callback(true, #membersToSync) end
+        if callback then callback(true, totalSynced) end
     end)
 end
 

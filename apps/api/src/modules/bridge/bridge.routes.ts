@@ -348,6 +348,7 @@ async function handleSessionStartCore(params: {
   });
 
   if (membershipAdded) {
+    await enqueueGangRosterBoard(gang.id, { updateInPlace: true }).catch(() => {});
     await dispatchDiscordNotification({
       serverId: params.serverId,
       gangId: gang.id,
@@ -431,10 +432,30 @@ async function handleSessionCloseCore(params: {
       },
     });
 
+    const removedFromGang = params.closeReason === 'GANG_REMOVED';
+
     await tx.player.update({
       where: { id: session.playerId },
-      data: { isOnline: false, lastSeenAt: effectiveEnd },
+      data: {
+        isOnline: removedFromGang ? undefined : false,
+        lastSeenAt: effectiveEnd,
+        ...(removedFromGang
+          ? { currentGangId: null, currentGradeLevel: null, currentGradeName: null }
+          : {}),
+      },
     });
+
+    if (removedFromGang) {
+      await tx.gangMembership.updateMany({
+        where: { playerId: session.playerId, gangId: session.gangId, isCurrent: true },
+        data: {
+          isCurrent: false,
+          currentKey: null,
+          leftAt: effectiveEnd,
+          leaveReason: 'GANG_REMOVED',
+        },
+      });
+    }
 
     await tx.sessionEvent.create({
       data: {
@@ -454,6 +475,10 @@ async function handleSessionCloseCore(params: {
 
   for (const d of touchedDates) {
     await recomputeDailyAttendanceForGang(params.serverId, session.gangId, d);
+  }
+
+  if (params.closeReason === 'GANG_REMOVED') {
+    await enqueueGangRosterBoard(session.gangId, { updateInPlace: true }).catch(() => {});
   }
 
   sseBus.publish({
@@ -600,6 +625,19 @@ export async function bridgeRoutes(app: FastifyInstance) {
       }
     }
 
+    if (created > 0) {
+      await prisma.server.update({
+        where: { id: server.id },
+        data: { configVersion: { increment: 1 } },
+      });
+      sseBus.publish({
+        event: 'gangs.synced',
+        serverId: server.id,
+        timestamp: new Date().toISOString(),
+        payload: { created, updated },
+      });
+    }
+
     return ok({ created, updated, totalSynced: created + updated });
   });
 
@@ -611,7 +649,9 @@ export async function bridgeRoutes(app: FastifyInstance) {
     const todayStr = toWibDateString(now);
 
     let syncedCount = 0;
+    let removedCount = 0;
     const touchedGangIds = new Set<string>();
+    const presentCitizenIdsByGang = new Map<string, Set<string>>();
 
     for (const m of body.members) {
       const gangKey = m.gangKey.toLowerCase().trim();
@@ -635,6 +675,13 @@ export async function bridgeRoutes(app: FastifyInstance) {
       }
 
       if (gang.isArchived) continue;
+
+      let presentSet = presentCitizenIdsByGang.get(gang.id);
+      if (!presentSet) {
+        presentSet = new Set<string>();
+        presentCitizenIdsByGang.set(gang.id, presentSet);
+      }
+      presentSet.add(m.citizenId);
 
       await prisma.$transaction(async (tx) => {
         const existingPlayer = await tx.player.findUnique({
@@ -746,6 +793,49 @@ export async function bridgeRoutes(app: FastifyInstance) {
       syncedCount += 1;
     }
 
+    // Reconcile removals when bridge submits a complete snapshot for a specific gang key
+    if (body.reconcileGangKey) {
+      const rKey = body.reconcileGangKey.toLowerCase().trim();
+      const targetGang = await prisma.gang.findUnique({
+        where: { serverId_gangKey: { serverId: server.id, gangKey: rKey } },
+      });
+      if (targetGang && !targetGang.isArchived) {
+        const presentSet = presentCitizenIdsByGang.get(targetGang.id) ?? new Set<string>();
+        const existingCurrent = await prisma.gangMembership.findMany({
+          where: { gangId: targetGang.id, isCurrent: true },
+          include: { player: { select: { id: true, citizenId: true, currentGangId: true } } },
+        });
+
+        for (const mem of existingCurrent) {
+          if (!presentSet.has(mem.player.citizenId)) {
+            await prisma.$transaction(async (tx) => {
+              await tx.gangMembership.update({
+                where: { id: mem.id },
+                data: {
+                  isCurrent: false,
+                  currentKey: null,
+                  leftAt: now,
+                  leaveReason: 'GANG_REMOVED',
+                },
+              });
+              if (mem.player.currentGangId === targetGang.id) {
+                await tx.player.update({
+                  where: { id: mem.player.id },
+                  data: {
+                    currentGangId: null,
+                    currentGradeLevel: null,
+                    currentGradeName: null,
+                  },
+                });
+              }
+            });
+            removedCount += 1;
+            touchedGangIds.add(targetGang.id);
+          }
+        }
+      }
+    }
+
     for (const gid of touchedGangIds) {
       await recomputeDailyAttendanceForGang(server.id, gid, todayStr);
       await enqueueGangRosterBoard(gid, { updateInPlace: true }).catch(() => {});
@@ -756,7 +846,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
       data: { lastSyncAt: now },
     });
 
-    return ok({ syncedMembers: syncedCount, gangsUpdated: touchedGangIds.size });
+    return ok({ syncedMembers: syncedCount, removedMembers: removedCount, gangsUpdated: touchedGangIds.size });
   });
 
   // 2. GET /bridge/config
