@@ -19,6 +19,7 @@ import { reportsRoutes } from './modules/reports/reports.routes.js';
 import { discordRoutes } from './modules/discord/discord.routes.js';
 import { adminRoutes } from './modules/admin/admin.routes.js';
 import { publicRoutes } from './modules/public/public.routes.js';
+import { playtimeResetRoutes } from './modules/playtime/playtime-reset.routes.js';
 
 export function buildApp() {
   const app = Fastify({
@@ -50,7 +51,7 @@ export function buildApp() {
   });
 
   const allowedOrigins = env.WEB_PUBLIC_URL.split(',')
-    .map((s) => s.trim())
+    .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
   app.register(cors, {
@@ -90,6 +91,7 @@ export function buildApp() {
       await v1.register(discordRoutes);
       await v1.register(adminRoutes);
       await v1.register(publicRoutes);
+      await v1.register(playtimeResetRoutes);
     },
     { prefix: '/api/v1' }
   );
@@ -115,6 +117,25 @@ export function buildApp() {
           code: 'VALIDATION_ERROR',
           message: 'Payload atau parameter request tidak valid.',
           details: err.flatten(),
+          requestId: request.id,
+        },
+      });
+    }
+
+    const errName = (err as { name?: string })?.name ?? '';
+    const errCode = (err as { code?: string })?.code ?? '';
+    if (
+      errName === 'PrismaClientInitializationError' ||
+      errCode === 'P1001' ||
+      errCode === 'P1002'
+    ) {
+      request.log.error({ err }, 'Database connection unavailable');
+      return reply.status(503).send({
+        success: false,
+        error: {
+          code: 'DATABASE_UNAVAILABLE',
+          message:
+            'Database MySQL (127.0.0.1:3306) belum terhubung. Pastikan MySQL di XAMPP / Laragon sudah dijalankan.',
           requestId: request.id,
         },
       });

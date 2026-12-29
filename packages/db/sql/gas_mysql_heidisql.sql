@@ -324,7 +324,7 @@ CREATE TABLE `attendance_rules` (
     `scope_key` VARCHAR(64) NOT NULL,
     `min_daily_minutes` INTEGER NOT NULL DEFAULT 30,
     `weekly_target_minutes` INTEGER NOT NULL DEFAULT 600,
-    `monthly_target_minutes` INTEGER NOT NULL DEFAULT 2400,
+    `monthly_target_minutes` INTEGER NOT NULL DEFAULT 72000,
     `required_days_per_week` INTEGER NOT NULL DEFAULT 5,
     `active_weekdays` JSON NOT NULL,
     `inactivity_warning_days` INTEGER NOT NULL DEFAULT 3,

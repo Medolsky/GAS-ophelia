@@ -3,9 +3,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   calculateAttendanceRate,
+  DEFAULT_MONTHLY_GANG_TARGET_MINUTES,
+  DISCORD_ROSTER_SCHEDULE_HOURS_WIB,
+  formatAttendanceWindowLabel,
   formatDuration,
+  getActiveAttendanceDateWib,
+  getAffectedAttendanceDates,
+  getAttendanceWindowBoundsUtc,
+  getNextDiscordRosterSlotWib,
   getWibMonthRange,
   getWibWeekRange,
+  isWithinAttendanceWindowWib,
   splitSessionByWibDate,
   toWibDateString,
 } from './wib.js';
@@ -56,5 +64,47 @@ describe('WIB calendar & midnight-split engine', () => {
     expect(formatDuration(7200)).toBe('2j 0m');
     expect(formatDuration(5400)).toBe('1j 30m');
     expect(formatDuration(1800)).toBe('30m');
+  });
+
+  it('computes 19:00–02:00 WIB overnight attendance window bounds accurately', () => {
+    const bounds = getAttendanceWindowBoundsUtc('2026-12-28');
+    expect(bounds.crossesMidnight).toBe(true);
+    // 2026-12-28 19:00 WIB == 2026-12-28 12:00 UTC
+    expect(bounds.startUtc.toISOString()).toBe('2026-12-28T12:00:00.000Z');
+    // 2026-12-29 02:00 WIB == 2026-12-28 19:00 UTC
+    expect(bounds.endUtc.toISOString()).toBe('2026-12-28T19:00:00.000Z');
+    // Exact 7-hour shift window
+    expect((bounds.endUtc.getTime() - bounds.startUtc.getTime()) / 3600_000).toBe(7);
+    expect(formatAttendanceWindowLabel()).toBe('19:00 – 02:00 WIB');
+  });
+
+  it('resolves active attendance shift date and window membership across midnight', () => {
+    // Dec 28 18:59 WIB (11:59 UTC) -> outside window
+    expect(isWithinAttendanceWindowWib(new Date('2026-12-28T11:59:00.000Z'))).toBe(false);
+    // Dec 28 19:00 WIB (12:00 UTC) -> inside window, shift date Dec 28
+    expect(isWithinAttendanceWindowWib(new Date('2026-12-28T12:00:00.000Z'))).toBe(true);
+    expect(getActiveAttendanceDateWib(new Date('2026-12-28T12:00:00.000Z'))).toBe('2026-12-28');
+    // Dec 29 01:30 WIB (Dec 28 18:30 UTC) -> still inside Dec 28 overnight shift!
+    expect(isWithinAttendanceWindowWib(new Date('2026-12-28T18:30:00.000Z'))).toBe(true);
+    expect(getActiveAttendanceDateWib(new Date('2026-12-28T18:30:00.000Z'))).toBe('2026-12-28');
+    // Dec 29 02:00 WIB (Dec 28 19:00 UTC) -> window closed, active date moves to Dec 29
+    expect(isWithinAttendanceWindowWib(new Date('2026-12-28T19:00:00.000Z'))).toBe(false);
+    expect(getActiveAttendanceDateWib(new Date('2026-12-28T19:00:00.000Z'))).toBe('2026-12-29');
+    expect(getAffectedAttendanceDates('2026-12-29')).toEqual(['2026-12-28', '2026-12-29']);
+  });
+
+  it('schedules Discord roster updates every 3 hours at 00, 03, 06, 09, 12, 15, 18, 21 WIB', () => {
+    expect(DISCORD_ROSTER_SCHEDULE_HOURS_WIB).toEqual([0, 3, 6, 9, 12, 15, 18, 21]);
+    expect(DEFAULT_MONTHLY_GANG_TARGET_MINUTES).toBe(72000);
+    // 2026-12-28 20:15 WIB (13:15 UTC) -> next slot is 21:00 WIB (14:00 UTC)
+    const next1 = getNextDiscordRosterSlotWib(new Date('2026-12-28T13:15:00.000Z'));
+    expect(next1.hourWib).toBe(21);
+    expect(next1.label).toBe('21:00 WIB');
+    expect(next1.isoUtc).toBe('2026-12-28T14:00:00.000Z');
+    // 2026-12-28 22:30 WIB (15:30 UTC) -> next slot wraps to 00:00 WIB (17:00 UTC)
+    const next2 = getNextDiscordRosterSlotWib(new Date('2026-12-28T15:30:00.000Z'));
+    expect(next2.hourWib).toBe(0);
+    expect(next2.label).toBe('00:00 WIB');
+    expect(next2.isoUtc).toBe('2026-12-28T17:00:00.000Z');
   });
 });

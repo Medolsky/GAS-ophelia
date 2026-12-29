@@ -5,10 +5,14 @@ import { prisma } from '@gas/db';
 import {
   addCalendarDays,
   calculateAttendanceRate,
+  DEFAULT_MONTHLY_GANG_TARGET_HOURS,
   enumerateDateRange,
+  formatAttendanceWindowLabel,
   formatSqlDate,
+  getActiveAttendanceDateWib,
   getWibMonthRange,
   getWibWeekRange,
+  isWithinAttendanceWindowWib,
   parseSqlDate,
   PERMISSIONS,
   toWibDateString,
@@ -16,6 +20,13 @@ import {
 import { ok } from '../../lib/errors.js';
 import { sseBus } from '../../lib/sse-bus.js';
 import { requireAnyPermission } from '../../plugins/auth-context.js';
+import { resolveAttendanceWindowConfig } from '../attendance/attendance.engine.js';
+import {
+  calcSegmentOverlapSec,
+  getPlaytimeResetState,
+  resolvePlaytimeCutoffs,
+  type PlaytimeCutoffs,
+} from '../playtime/playtime-reset.service.js';
 
 export async function dashboardRoutes(app: FastifyInstance) {
   app.get(
@@ -23,8 +34,11 @@ export async function dashboardRoutes(app: FastifyInstance) {
     { preHandler: [requireAnyPermission(PERMISSIONS.DASHBOARD_READ, PERMISSIONS.DASHBOARD_GLOBAL)] },
     async (request) => {
       const user = request.authUser!;
-      const todayStr = toWibDateString(new Date());
-      const todaySql = parseSqlDate(todayStr);
+      const now = new Date();
+      const winCfg = await resolveAttendanceWindowConfig();
+      const todayStr = toWibDateString(now);
+      const attendanceShiftDateStr = getActiveAttendanceDateWib(now, winCfg.startHour, winCfg.endHour);
+      const attendanceShiftSql = parseSqlDate(attendanceShiftDateStr);
       const weekRange = getWibWeekRange(todayStr);
       const monthRange = getWibMonthRange(todayStr);
 
@@ -45,44 +59,39 @@ export async function dashboardRoutes(app: FastifyInstance) {
         totalGangs,
         totalMembers,
         onlineMembers,
-        todaySegments,
-        weekSegments,
-        monthSegments,
+        monthAndWeekSegments,
         todayDaily,
-        gangsWithStats,
+        gangsList,
         recentSessions,
         bridgeInstances,
+        resetState,
       ] = await Promise.all([
         prisma.gang.count({ where: gangWhere }),
         prisma.player.count({ where: playerWhere }),
         prisma.player.count({ where: { ...playerWhere, isOnline: true } }),
-        prisma.sessionDailySegment.aggregate({
-          _sum: { durationSec: true },
+        prisma.sessionDailySegment.findMany({
           where: {
-            attendanceDate: todaySql,
+            attendanceDate: {
+              gte: parseSqlDate(
+                weekRange.startDate < monthRange.startDate ? weekRange.startDate : monthRange.startDate
+              ),
+              lte: parseSqlDate(
+                weekRange.endDate > monthRange.endDate ? weekRange.endDate : monthRange.endDate
+              ),
+            },
             ...(scopedGangIds ? { gangId: { in: scopedGangIds } } : {}),
             ...(user.scope.type === 'SELF' && user.scope.playerId ? { playerId: user.scope.playerId } : {}),
           },
-        }),
-        prisma.sessionDailySegment.aggregate({
-          _sum: { durationSec: true },
-          where: {
-            attendanceDate: { gte: parseSqlDate(weekRange.startDate), lte: parseSqlDate(weekRange.endDate) },
-            ...(scopedGangIds ? { gangId: { in: scopedGangIds } } : {}),
-            ...(user.scope.type === 'SELF' && user.scope.playerId ? { playerId: user.scope.playerId } : {}),
-          },
-        }),
-        prisma.sessionDailySegment.aggregate({
-          _sum: { durationSec: true },
-          where: {
-            attendanceDate: { gte: parseSqlDate(monthRange.startDate), lte: parseSqlDate(monthRange.endDate) },
-            ...(scopedGangIds ? { gangId: { in: scopedGangIds } } : {}),
-            ...(user.scope.type === 'SELF' && user.scope.playerId ? { playerId: user.scope.playerId } : {}),
+          select: {
+            gangId: true,
+            segmentStartAt: true,
+            segmentEndAt: true,
+            durationSec: true,
           },
         }),
         prisma.attendanceDaily.findMany({
           where: {
-            attendanceDate: todaySql,
+            attendanceDate: attendanceShiftSql,
             ...(scopedGangIds ? { gangId: { in: scopedGangIds } } : {}),
             ...(user.scope.type === 'SELF' && user.scope.playerId ? { playerId: user.scope.playerId } : {}),
           },
@@ -90,14 +99,9 @@ export async function dashboardRoutes(app: FastifyInstance) {
         prisma.gang.findMany({
           where: gangWhere,
           include: {
+            attendanceRule: { select: { monthlyTargetMinutes: true } },
             _count: { select: { currentMembers: true } },
             currentMembers: { where: { isOnline: true }, select: { id: true } },
-            sessionDailySegments: {
-              where: {
-                attendanceDate: { gte: parseSqlDate(weekRange.startDate), lte: parseSqlDate(weekRange.endDate) },
-              },
-              select: { durationSec: true },
-            },
           },
         }),
         prisma.session.findMany({
@@ -115,22 +119,62 @@ export async function dashboardRoutes(app: FastifyInstance) {
         prisma.bridgeInstance.findMany({
           include: { server: { select: { id: true, serverSlug: true, name: true } } },
         }),
+        getPlaytimeResetState(),
       ]);
 
-      // Add only the small live delta since last heartbeat (segments already updated on each heartbeat)
+      const cutoffsByGang = new Map<string, PlaytimeCutoffs>();
+      const getCutoffs = (gangId: string) => {
+        let c = cutoffsByGang.get(gangId);
+        if (!c) {
+          c = resolvePlaytimeCutoffs(resetState, todayStr, gangId);
+          cutoffsByGang.set(gangId, c);
+        }
+        return c;
+      };
+
+      let todayPlaytimeTotal = 0;
+      let weekPlaytimeTotal = 0;
+      let monthPlaytimeTotal = 0;
+      const gangWeeklySec = new Map<string, number>();
+      const gangMonthlySec = new Map<string, number>();
+
+      for (const seg of monthAndWeekSegments) {
+        const c = getCutoffs(seg.gangId);
+        todayPlaytimeTotal += calcSegmentOverlapSec(seg, c.todayStartUtc, c.todayEndUtc);
+        const w = calcSegmentOverlapSec(seg, c.weekStartUtc, c.weekEndUtc);
+        weekPlaytimeTotal += w;
+        if (w > 0) {
+          gangWeeklySec.set(seg.gangId, (gangWeeklySec.get(seg.gangId) ?? 0) + w);
+        }
+        const m = calcSegmentOverlapSec(seg, c.monthStartUtc, c.monthEndUtc);
+        monthPlaytimeTotal += m;
+        if (m > 0) {
+          gangMonthlySec.set(seg.gangId, (gangMonthlySec.get(seg.gangId) ?? 0) + m);
+        }
+      }
+
+      // Add only the small live delta since last heartbeat (respecting reset cutoffs)
       const activeSessions = await prisma.session.findMany({
         where: {
           status: 'ACTIVE',
           ...(scopedGangIds ? { gangId: { in: scopedGangIds } } : {}),
           ...(user.scope.type === 'SELF' && user.scope.playerId ? { playerId: user.scope.playerId } : {}),
         },
-        select: { lastHeartbeatAt: true },
+        select: { gangId: true, lastHeartbeatAt: true },
       });
       const nowMs = Date.now();
-      const liveExtraSec = activeSessions.reduce((acc, s) => {
-        const endMs = Math.min(nowMs, s.lastHeartbeatAt.getTime() + 90_000);
-        return acc + Math.max(0, Math.floor((endMs - s.lastHeartbeatAt.getTime()) / 1000));
-      }, 0);
+      let liveTodayExtra = 0;
+      let liveWeekExtra = 0;
+      let liveMonthExtra = 0;
+      for (const s of activeSessions) {
+        const c = getCutoffs(s.gangId);
+        const hbMs = s.lastHeartbeatAt.getTime();
+        const endMs = Math.min(nowMs, hbMs + 90_000);
+        const delta = (startMs: number) => Math.max(0, Math.floor((endMs - Math.max(hbMs, startMs)) / 1000));
+        liveTodayExtra += delta(c.todayStartUtc.getTime());
+        liveWeekExtra += delta(c.weekStartUtc.getTime());
+        liveMonthExtra += delta(c.monthStartUtc.getTime());
+      }
 
       const presentToday = todayDaily.filter((d) => d.status === 'PRESENT').length;
       const exemptToday = todayDaily.filter((d) => d.status === 'EXEMPT').length;
@@ -140,28 +184,48 @@ export async function dashboardRoutes(app: FastifyInstance) {
         exemptToday
       );
 
-      const gangRankings = gangsWithStats
-        .map((g) => ({
-          id: g.id,
-          gangKey: g.gangKey,
-          label: g.label,
-          monitoringEnabled: g.monitoringEnabled,
-          memberCount: g._count.currentMembers,
-          onlineCount: g.currentMembers.length,
-          weeklyPlaytimeSec: g.sessionDailySegments.reduce((s, x) => s + x.durationSec, 0),
-        }))
+      const gangRankings = gangsList
+        .map((g) => {
+          const monthlyPlaytimeSec = gangMonthlySec.get(g.id) ?? 0;
+          const targetHours = g.attendanceRule?.monthlyTargetMinutes
+            ? Math.round((g.attendanceRule.monthlyTargetMinutes / 60) * 10) / 10
+            : DEFAULT_MONTHLY_GANG_TARGET_HOURS;
+          return {
+            id: g.id,
+            gangKey: g.gangKey,
+            label: g.label,
+            monitoringEnabled: g.monitoringEnabled,
+            memberCount: g._count.currentMembers,
+            onlineCount: g.currentMembers.length,
+            weeklyPlaytimeSec: gangWeeklySec.get(g.id) ?? 0,
+            monthlyPlaytimeSec,
+            monthlyTargetHours: targetHours,
+          };
+        })
         .sort((a, b) => b.weeklyPlaytimeSec - a.weeklyPlaytimeSec);
+
+      const totalMonthWithLive = monthPlaytimeTotal + liveMonthExtra;
+      const avgMonthlyPlaytimePerGangSec =
+        gangsList.length > 0 ? Math.floor(totalMonthWithLive / gangsList.length) : 0;
 
       return ok({
         todayWib: todayStr,
+        attendanceWindow: {
+          startHour: winCfg.startHour,
+          endHour: winCfg.endHour,
+          label: formatAttendanceWindowLabel(winCfg.startHour, winCfg.endHour),
+          isActiveNow: isWithinAttendanceWindowWib(now, winCfg.startHour, winCfg.endHour),
+        },
         kpis: {
           totalGangs,
           totalMembers,
           onlineMembers,
           offlineMembers: Math.max(0, totalMembers - onlineMembers),
-          totalPlaytimeTodaySec: (todaySegments._sum.durationSec ?? 0) + liveExtraSec,
-          totalPlaytimeWeekSec: (weekSegments._sum.durationSec ?? 0) + liveExtraSec,
-          totalPlaytimeMonthSec: (monthSegments._sum.durationSec ?? 0) + liveExtraSec,
+          totalPlaytimeTodaySec: todayPlaytimeTotal + liveTodayExtra,
+          totalPlaytimeWeekSec: weekPlaytimeTotal + liveWeekExtra,
+          totalPlaytimeMonthSec: totalMonthWithLive,
+          avgMonthlyPlaytimePerGangSec,
+          monthlyTargetHoursPerGang: DEFAULT_MONTHLY_GANG_TARGET_HOURS,
           attendanceRate,
         },
         mostActiveGang: gangRankings[0] ?? null,

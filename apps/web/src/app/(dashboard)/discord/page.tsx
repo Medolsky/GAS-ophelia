@@ -112,6 +112,28 @@ export default function DiscordIntegrationPage() {
         description="Hubungkan akun Discord secara terverifikasi (OAuth2) untuk slash command bot dan atur channel notifikasi otomatis."
       />
 
+      {/* Scheduled Per-Gang Board Cadence Info */}
+      <Panel className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+        <div>
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            Jadwal Auto-Update Roster Board Setiap Gang (3 Jam Sekali)
+          </h2>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Bot Discord memperbarui board playtime tiap gang secara otomatis pada pukul 12, 3, 6, 9 pagi & malam (WIB) serta menyertakan progres target AVG 1.200 jam/bulan.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-1.5 font-mono text-xs">
+          {['00:00', '03:00', '06:00', '09:00', '12:00', '15:00', '18:00', '21:00'].map((slot) => (
+            <span
+              key={slot}
+              className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[var(--text-primary)]"
+            >
+              {slot}
+            </span>
+          ))}
+        </div>
+      </Panel>
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Account Linking Card */}
         <Panel className="p-5 lg:col-span-5">

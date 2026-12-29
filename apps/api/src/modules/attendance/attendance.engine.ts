@@ -5,8 +5,14 @@ import { prisma, type AttendanceStatus, type Prisma } from '@gas/db';
 import {
   addCalendarDays,
   calculateAttendanceRate,
+  DEFAULT_ATTENDANCE_WINDOW_END_HOUR,
+  DEFAULT_ATTENDANCE_WINDOW_START_HOUR,
+  DEFAULT_MONTHLY_GANG_TARGET_HOURS,
+  DEFAULT_MONTHLY_GANG_TARGET_MINUTES,
   enumerateDateRange,
   formatSqlDate,
+  getAffectedAttendanceDates,
+  getAttendanceWindowBoundsUtc,
   getIsoWeekday,
   getWibMonthRange,
   getWibWeekRange,
@@ -15,6 +21,7 @@ import {
   toWibDateString,
   type InactivityTier,
 } from '@gas/shared';
+import { calcSegmentOverlapSec } from '../playtime/playtime-reset.service.js';
 
 export interface EffectiveRule {
   minDailyMinutes: number;
@@ -25,27 +32,143 @@ export interface EffectiveRule {
   inactivityWarningDays: number;
   inactivityInactiveDays: number;
   inactivityCriticalDays: number;
+  attendanceWindowStartHour: number;
+  attendanceWindowEndHour: number;
 }
 
 const DEFAULT_RULE: EffectiveRule = {
   minDailyMinutes: 30,
   weeklyTargetMinutes: 600,
-  monthlyTargetMinutes: 2400,
+  monthlyTargetMinutes: DEFAULT_MONTHLY_GANG_TARGET_MINUTES, // 1200 jam = 72000 menit per gang
   requiredDaysPerWeek: 5,
   activeWeekdays: [1, 2, 3, 4, 5, 6, 7],
   inactivityWarningDays: 3,
   inactivityInactiveDays: 7,
   inactivityCriticalDays: 14,
+  attendanceWindowStartHour: DEFAULT_ATTENDANCE_WINDOW_START_HOUR, // 19:00 WIB
+  attendanceWindowEndHour: DEFAULT_ATTENDANCE_WINDOW_END_HOUR,     // 02:00 WIB
 };
 
+export async function resolveAttendanceWindowConfig(): Promise<{
+  startHour: number;
+  endHour: number;
+}> {
+  try {
+    const setting = await prisma.systemSetting.findUnique({
+      where: { key: 'attendance.defaults' },
+    });
+    const obj = setting?.valueJson as Record<string, unknown> | undefined;
+    const startHour =
+      typeof obj?.attendanceWindowStartHour === 'number' &&
+      Number.isInteger(obj.attendanceWindowStartHour) &&
+      obj.attendanceWindowStartHour >= 0 &&
+      obj.attendanceWindowStartHour <= 23
+        ? obj.attendanceWindowStartHour
+        : DEFAULT_ATTENDANCE_WINDOW_START_HOUR;
+    const endHour =
+      typeof obj?.attendanceWindowEndHour === 'number' &&
+      Number.isInteger(obj.attendanceWindowEndHour) &&
+      obj.attendanceWindowEndHour >= 0 &&
+      obj.attendanceWindowEndHour <= 23
+        ? obj.attendanceWindowEndHour
+        : DEFAULT_ATTENDANCE_WINDOW_END_HOUR;
+    return { startHour, endHour };
+  } catch {
+    return {
+      startHour: DEFAULT_ATTENDANCE_WINDOW_START_HOUR,
+      endHour: DEFAULT_ATTENDANCE_WINDOW_END_HOUR,
+    };
+  }
+}
+
+export async function syncLegacyDefaultTargets() {
+  try {
+    // Upgrade untouched legacy seeded DEFAULT rule (2400m -> 72000m = 1200 jam/bulan per gang)
+    await prisma.attendanceRule.updateMany({
+      where: {
+        scopeKey: 'DEFAULT',
+        monthlyTargetMinutes: 2400,
+      },
+      data: {
+        monthlyTargetMinutes: DEFAULT_MONTHLY_GANG_TARGET_MINUTES,
+      },
+    });
+
+    const setting = await prisma.systemSetting.findUnique({
+      where: { key: 'attendance.defaults' },
+    });
+    const current = (setting?.valueJson as Record<string, unknown> | undefined) ?? {};
+    const needsUpdate =
+      !setting ||
+      current.monthlyTargetMinutes === 2400 ||
+      current.attendanceWindowStartHour === undefined ||
+      current.attendanceWindowEndHour === undefined ||
+      current.discordRosterScheduleHoursWib === undefined;
+
+    if (needsUpdate) {
+      const nextVal = {
+        ...current,
+        minDailyMinutes: typeof current.minDailyMinutes === 'number' ? current.minDailyMinutes : 30,
+        weeklyTargetMinutes:
+          typeof current.weeklyTargetMinutes === 'number' ? current.weeklyTargetMinutes : 600,
+        monthlyTargetMinutes:
+          !current.monthlyTargetMinutes || current.monthlyTargetMinutes === 2400
+            ? DEFAULT_MONTHLY_GANG_TARGET_MINUTES
+            : current.monthlyTargetMinutes,
+        monthlyGangTargetHours:
+          typeof current.monthlyGangTargetHours === 'number'
+            ? current.monthlyGangTargetHours
+            : DEFAULT_MONTHLY_GANG_TARGET_HOURS,
+        requiredDaysPerWeek:
+          typeof current.requiredDaysPerWeek === 'number' ? current.requiredDaysPerWeek : 5,
+        attendanceWindowStartHour:
+          typeof current.attendanceWindowStartHour === 'number'
+            ? current.attendanceWindowStartHour
+            : DEFAULT_ATTENDANCE_WINDOW_START_HOUR,
+        attendanceWindowEndHour:
+          typeof current.attendanceWindowEndHour === 'number'
+            ? current.attendanceWindowEndHour
+            : DEFAULT_ATTENDANCE_WINDOW_END_HOUR,
+        discordRosterScheduleHoursWib: Array.isArray(current.discordRosterScheduleHoursWib)
+          ? current.discordRosterScheduleHoursWib
+          : [0, 3, 6, 9, 12, 15, 18, 21],
+      };
+
+      await prisma.systemSetting.upsert({
+        where: { key: 'attendance.defaults' },
+        update: {
+          valueJson: nextVal as Prisma.InputJsonValue,
+          description:
+            'Target absensi default seluruh gang (AVG 1.200 jam/bulan, jam absensi 19:00–02:00 WIB, update Discord setiap 3 jam).',
+        },
+        create: {
+          key: 'attendance.defaults',
+          valueJson: nextVal as Prisma.InputJsonValue,
+          description:
+            'Target absensi default seluruh gang (AVG 1.200 jam/bulan, jam absensi 19:00–02:00 WIB, update Discord setiap 3 jam).',
+        },
+      });
+    }
+  } catch {
+    // Non-fatal if DB is not reachable yet during startup
+  }
+}
+
 export async function resolveEffectiveRule(serverId: string, gangId: string): Promise<EffectiveRule> {
-  const [gangRule, serverRule] = await Promise.all([
+  const [gangRule, serverRule, windowCfg] = await Promise.all([
     prisma.attendanceRule.findFirst({ where: { serverId, gangId } }),
     prisma.attendanceRule.findFirst({ where: { serverId, scopeKey: 'DEFAULT' } }),
+    resolveAttendanceWindowConfig(),
   ]);
 
   const src = gangRule ?? serverRule;
-  if (!src) return DEFAULT_RULE;
+  if (!src) {
+    return {
+      ...DEFAULT_RULE,
+      attendanceWindowStartHour: windowCfg.startHour,
+      attendanceWindowEndHour: windowCfg.endHour,
+    };
+  }
 
   const weekdays = Array.isArray(src.activeWeekdays)
     ? (src.activeWeekdays as number[]).filter((n) => Number.isInteger(n) && n >= 1 && n <= 7)
@@ -60,6 +183,8 @@ export async function resolveEffectiveRule(serverId: string, gangId: string): Pr
     inactivityWarningDays: src.inactivityWarningDays,
     inactivityInactiveDays: src.inactivityInactiveDays,
     inactivityCriticalDays: src.inactivityCriticalDays,
+    attendanceWindowStartHour: windowCfg.startHour,
+    attendanceWindowEndHour: windowCfg.endHour,
   };
 }
 
@@ -111,6 +236,7 @@ export async function syncSessionDailySegments(
 
 /**
  * Deterministically recomputes attendance_daily for one (serverId, gangId, dateStr)
+ * strictly within the configured attendance window (default 19:00 WIB – 02:00 WIB next day)
  * from raw session_daily_segments + active gang_memberships + approved exemptions.
  */
 export async function recomputeDailyAttendanceForGang(
@@ -121,25 +247,33 @@ export async function recomputeDailyAttendanceForGang(
   const sqlDate = parseSqlDate(dateStr);
   const rule = await resolveEffectiveRule(serverId, gangId);
   const minRequiredSec = rule.minDailyMinutes * 60;
+  const windowBounds = getAttendanceWindowBoundsUtc(
+    dateStr,
+    rule.attendanceWindowStartHour,
+    rule.attendanceWindowEndHour
+  );
 
-  // All segments for this gang & date
+  // Query segments across dateStr (and dateStr + 1 when attendance window crosses midnight, e.g. 19:00–02:00 WIB)
+  const candidateDates = windowBounds.crossesMidnight
+    ? [sqlDate, parseSqlDate(addCalendarDays(dateStr, 1))]
+    : [sqlDate];
+
   const segments = await prisma.sessionDailySegment.findMany({
     where: {
       serverId,
       gangId,
-      attendanceDate: sqlDate,
+      attendanceDate: { in: candidateDates },
       session: { status: { not: 'INVALID' } },
     },
   });
 
-  // Active members of this gang on that date
-  const endOfDay = new Date(sqlDate.getTime() + 24 * 60 * 60 * 1000);
+  // Active members of this gang during this shift window
   const memberships = await prisma.gangMembership.findMany({
     where: {
       serverId,
       gangId,
-      joinedAt: { lt: endOfDay },
-      OR: [{ leftAt: null }, { leftAt: { gte: sqlDate } }],
+      joinedAt: { lt: windowBounds.endUtc },
+      OR: [{ leftAt: null }, { leftAt: { gte: windowBounds.startUtc } }],
     },
     select: { playerId: true },
   });
@@ -171,18 +305,27 @@ export async function recomputeDailyAttendanceForGang(
   }
 
   for (const seg of segments) {
+    const overlapSec = calcSegmentOverlapSec(seg, windowBounds.startUtc, windowBounds.endUtc);
+    if (overlapSec <= 0) continue;
+
     let bucket = aggByPlayer.get(seg.playerId);
     if (!bucket) {
       bucket = { totalSec: 0, sessionIds: new Set(), firstLogin: null, lastSeen: null };
       aggByPlayer.set(seg.playerId, bucket);
     }
-    bucket.totalSec += seg.durationSec;
+    bucket.totalSec += overlapSec;
     bucket.sessionIds.add(seg.sessionId);
-    if (!bucket.firstLogin || seg.segmentStartAt < bucket.firstLogin) {
-      bucket.firstLogin = seg.segmentStartAt;
+
+    const clippedStart =
+      seg.segmentStartAt > windowBounds.startUtc ? seg.segmentStartAt : windowBounds.startUtc;
+    const clippedEnd =
+      seg.segmentEndAt < windowBounds.endUtc ? seg.segmentEndAt : windowBounds.endUtc;
+
+    if (!bucket.firstLogin || clippedStart < bucket.firstLogin) {
+      bucket.firstLogin = clippedStart;
     }
-    if (!bucket.lastSeen || seg.segmentEndAt > bucket.lastSeen) {
-      bucket.lastSeen = seg.segmentEndAt;
+    if (!bucket.lastSeen || clippedEnd > bucket.lastSeen) {
+      bucket.lastSeen = clippedEnd;
     }
   }
 
@@ -300,6 +443,28 @@ export async function recomputeAttendanceRange(
 ) {
   const dates = enumerateDateRange(startDateStr, endDateStr);
   for (const d of dates) {
+    await recomputeDailyAttendanceForGang(serverId, gangId, d);
+  }
+}
+
+/**
+ * Expands touched calendar dates to include the previous shift date when an overnight
+ * attendance window (19:00–02:00 WIB) is active, then recomputes each unique shift date once.
+ */
+export async function recomputeAttendanceForTouchedDates(
+  serverId: string,
+  gangId: string,
+  touchedCalendarDates: string[]
+) {
+  if (touchedCalendarDates.length === 0) return;
+  const { startHour, endHour } = await resolveAttendanceWindowConfig();
+  const uniqueDates = new Set<string>();
+  for (const d of touchedCalendarDates) {
+    for (const shiftDate of getAffectedAttendanceDates(d, startHour, endHour)) {
+      uniqueDates.add(shiftDate);
+    }
+  }
+  for (const d of uniqueDates) {
     await recomputeDailyAttendanceForGang(serverId, gangId, d);
   }
 }

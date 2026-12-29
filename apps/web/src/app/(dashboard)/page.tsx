@@ -1,11 +1,15 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, PlugsConnected } from '@phosphor-icons/react';
+import { ArrowRight, CheckCircle, LockKey, PlugsConnected } from '@phosphor-icons/react';
 import { formatDuration, formatWibDateTime } from '@gas/shared';
 import { apiFetch } from '@/lib/api';
+import {
+  PlaytimeResetModal,
+  type PlaytimeResetResult,
+} from '@/components/playtime/playtime-reset-modal';
 import {
   Button,
   EmptyState,
@@ -19,6 +23,12 @@ import {
 
 interface OverviewResponse {
   todayWib: string;
+  attendanceWindow?: {
+    startHour: number;
+    endHour: number;
+    label: string;
+    isActiveNow: boolean;
+  };
   kpis: {
     totalGangs: number;
     totalMembers: number;
@@ -27,6 +37,8 @@ interface OverviewResponse {
     totalPlaytimeTodaySec: number;
     totalPlaytimeWeekSec: number;
     totalPlaytimeMonthSec: number;
+    avgMonthlyPlaytimePerGangSec?: number;
+    monthlyTargetHoursPerGang?: number;
     attendanceRate: number;
   };
   mostActiveGang: { id: string; label: string; weeklyPlaytimeSec: number; onlineCount: number; memberCount: number } | null;
@@ -39,6 +51,8 @@ interface OverviewResponse {
     memberCount: number;
     onlineCount: number;
     weeklyPlaytimeSec: number;
+    monthlyPlaytimeSec?: number;
+    monthlyTargetHours?: number;
   }>;
   recentActivities: Array<{
     id: string;
@@ -66,11 +80,21 @@ interface OverviewResponse {
 }
 
 export default function OverviewPage() {
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
+
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['dashboard', 'overview'],
     queryFn: async () => (await apiFetch<OverviewResponse>('/dashboard/overview')).data,
     refetchInterval: 30_000,
   });
+
+  const handleResetSuccess = (res: PlaytimeResetResult) => {
+    setResetNotice(
+      `Playtime ${res.periodLabel} untuk ${res.gangLabel} berhasil direset pada ${formatWibDateTime(res.resetAt)}.`
+    );
+    void refetch();
+  };
 
   if (error) {
     return (
@@ -100,6 +124,10 @@ export default function OverviewPage() {
                 {b.serverSlug}: {b.status}
               </StatusBadge>
             ))}
+            <Button variant="secondary" size="sm" onClick={() => setResetModalOpen(true)}>
+              <LockKey size={14} />
+              Reset Playtime
+            </Button>
             <Link href="/attendance">
               <Button variant="secondary" size="sm">
                 Buka Absensi
@@ -109,6 +137,22 @@ export default function OverviewPage() {
           </div>
         }
       />
+
+      {resetNotice && (
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-600/30 bg-emerald-600/10 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+          <div className="flex items-center gap-2">
+            <CheckCircle size={16} weight="fill" className="shrink-0" />
+            <span>{resetNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setResetNotice(null)}
+            className="font-medium opacity-75 hover:opacity-100 cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
 
       {/* Unified Horizontal Operational Strip (not 4 identical cliché cards) */}
       <Panel className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] md:grid-cols-4 md:divide-x md:divide-y-0">
@@ -133,7 +177,7 @@ export default function OverviewPage() {
             {isLoading ? '—' : `${k?.attendanceRate ?? 0}%`}
           </div>
           <div className="mt-1 text-xs text-[var(--text-secondary)]">
-            Hitung kalender 00:00–23:59 WIB
+            Jam absensi {data?.attendanceWindow?.label ?? '19:00 – 02:00 WIB'}
           </div>
         </div>
 
@@ -152,8 +196,8 @@ export default function OverviewPage() {
           <div className="mt-1.5 font-mono text-2xl font-semibold tabular-nums">
             {isLoading ? '—' : formatDuration(k?.totalPlaytimeMonthSec ?? 0)}
           </div>
-          <div className="mt-1 text-xs text-[var(--text-secondary)]">
-            Paling aktif: {data?.mostActiveGang?.label ?? 'Belum ada data'}
+          <div className="mt-1 font-mono text-xs text-[var(--text-secondary)] tabular-nums">
+            AVG/gang: {formatDuration(k?.avgMonthlyPlaytimePerGangSec ?? 0)} / {(k?.monthlyTargetHoursPerGang ?? 1200).toLocaleString('id-ID')}j
           </div>
         </div>
       </Panel>
@@ -192,7 +236,8 @@ export default function OverviewPage() {
                   <tr>
                     <th className="px-4 py-2.5 font-medium">Gang</th>
                     <th className="px-4 py-2.5 font-medium">Online / Anggota</th>
-                    <th className="px-4 py-2.5 font-medium">Playtime Minggu</th>
+                    <th className="px-4 py-2.5 font-medium">Minggu Ini</th>
+                    <th className="px-4 py-2.5 font-medium">Bulan Ini / Target</th>
                     <th className="px-4 py-2.5 font-medium">Monitoring</th>
                   </tr>
                 </thead>
@@ -210,6 +255,12 @@ export default function OverviewPage() {
                       </td>
                       <td className="px-4 py-3 font-mono text-xs tabular-nums">
                         {formatDuration(g.weeklyPlaytimeSec)}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs tabular-nums">
+                        {formatDuration(g.monthlyPlaytimeSec ?? 0)}{' '}
+                        <span className="text-[var(--text-secondary)]">
+                          / {(g.monthlyTargetHours ?? 1200).toLocaleString('id-ID')}j
+                        </span>
                       </td>
                       <td className="px-4 py-3">
                         <StatusBadge tone={g.monitoringEnabled ? 'present' : 'neutral'}>
@@ -295,6 +346,19 @@ export default function OverviewPage() {
           </Panel>
         </div>
       </div>
+      <PlaytimeResetModal
+        open={resetModalOpen}
+        onClose={() => setResetModalOpen(false)}
+        gangs={
+          data?.gangHealthMatrix.map((g) => ({
+            id: g.id,
+            gangKey: g.gangKey,
+            label: g.label,
+          })) ?? []
+        }
+        scopeMode="gangId"
+        onSuccess={handleResetSuccess}
+      />
     </div>
   );
 }

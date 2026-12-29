@@ -15,7 +15,7 @@ import {
   requireAnyPermission,
 } from '../../plugins/auth-context.js';
 import {
-  recomputeDailyAttendanceForGang,
+  recomputeAttendanceForTouchedDates,
   syncSessionDailySegments,
 } from '../attendance/attendance.engine.js';
 
@@ -179,9 +179,7 @@ export async function sessionsRoutes(app: FastifyInstance) {
         });
       });
 
-      for (const d of affectedDates) {
-        await recomputeDailyAttendanceForGang(prev.serverId, prev.gangId, d);
-      }
+      await recomputeAttendanceForTouchedDates(prev.serverId, prev.gangId, affectedDates);
 
       await recordAuditLog({
         actorUserId: request.authUser!.id,

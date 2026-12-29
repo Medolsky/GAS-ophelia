@@ -8,7 +8,8 @@ export type LiveEventName =
   | 'gang.switched'
   | 'gangs.synced'
   | 'bridge.status'
-  | 'exemption.updated';
+  | 'exemption.updated'
+  | 'playtime.reset';
 
 export interface LiveEventMessage {
   event: LiveEventName;

@@ -24,6 +24,7 @@ interface RosterMemberPayload {
   isOnline: boolean;
   todayPlaytimeSec: number;
   weekPlaytimeSec: number;
+  monthPlaytimeSec?: number;
   totalPlaytimeSec: number;
 }
 
@@ -47,18 +48,18 @@ function fitText(text: string, width: number): string {
 
 function buildAlignedTable(rows: RosterMemberPayload[], startIndex: number): string {
   const COL_NO = 2;
-  const COL_NAME = 24;
-  const COL_TODAY = 9;
-  const COL_TOTAL = 9;
+  const COL_NAME = 20;
+  const COL_MONTH = 8;
+  const COL_TOTAL = 8;
 
-  const header = `${'No'.padEnd(COL_NO)}  ${'Nama'.padEnd(COL_NAME)}  ${'Hari Ini'.padStart(COL_TODAY)}  ${'Total'.padStart(COL_TOTAL)}`;
+  const header = `${'No'.padEnd(COL_NO)}  ${'Nama'.padEnd(COL_NAME)}  ${'Bulan'.padStart(COL_MONTH)}  ${'All Time'.padStart(COL_TOTAL)}`;
   const divider = '─'.repeat(header.length);
   const body = rows.map((m, idx) => {
     const no = String(startIndex + idx + 1).padStart(COL_NO, '0');
     const name = fitText(m.characterName, COL_NAME);
-    const today = formatPlaytimeCell(m.todayPlaytimeSec).padStart(COL_TODAY, ' ');
+    const month = formatPlaytimeCell(m.monthPlaytimeSec ?? m.todayPlaytimeSec).padStart(COL_MONTH, ' ');
     const total = formatPlaytimeCell(m.totalPlaytimeSec).padStart(COL_TOTAL, ' ');
-    return `${no}  ${name}  ${today}  ${total}`;
+    return `${no}  ${name}  ${month}  ${total}`;
   });
 
   return ['```text', header, divider, ...body, '```'].join('\n');
@@ -70,12 +71,23 @@ function buildGangRosterEmbeds(item: OutboxItem): EmbedBuilder[] {
   const members = Array.isArray(p.members) ? (p.members as RosterMemberPayload[]) : [];
   const onlineCount = typeof p.onlineCount === 'number' ? p.onlineCount : 0;
   const totalMembers = typeof p.totalMembers === 'number' ? p.totalMembers : members.length;
+  const totalMonth = typeof p.totalMonthPlaytimeSec === 'number' ? p.totalMonthPlaytimeSec : 0;
+  const monthlyTargetHours = typeof p.monthlyTargetHours === 'number' ? p.monthlyTargetHours : 1200;
+  const monthlyProgressPct = typeof p.monthlyProgressPct === 'number' ? p.monthlyProgressPct : 0;
   const totalAll = typeof p.totalAllTimePlaytimeSec === 'number' ? p.totalAllTimePlaytimeSec : 0;
   const periodLabel = typeof p.periodLabel === 'string' ? p.periodLabel : 'Live Roster & Playtime';
+  const attendanceWindowLabel =
+    typeof p.attendanceWindowLabel === 'string' ? p.attendanceWindowLabel : '19:00 – 02:00 WIB';
+  const scheduleLabel =
+    typeof p.scheduleLabel === 'string'
+      ? p.scheduleLabel
+      : 'Tiap 3 jam (00, 03, 06, 09, 12, 15, 18, 21 WIB)';
 
   const summaryHeader = [
     `**${periodLabel}**`,
-    `Anggota: **${totalMembers}** (${onlineCount} Online)  ·  Total Playtime: **${formatPlaytimeCell(totalAll)}**`,
+    `Anggota: **${totalMembers}** (${onlineCount} Online)  ·  All Time: **${formatPlaytimeCell(totalAll)}**`,
+    `Bulan Ini: **${formatPlaytimeCell(totalMonth)} / ${monthlyTargetHours.toLocaleString('id-ID')}j** (${monthlyProgressPct}%)`,
+    `Absensi: **${attendanceWindowLabel}**  ·  Update: ${scheduleLabel}`,
   ].join('\n');
 
   if (members.length === 0) {

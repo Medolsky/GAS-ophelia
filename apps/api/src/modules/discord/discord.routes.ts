@@ -33,6 +33,12 @@ import {
   computeInactivityList,
   computeMemberRanking,
 } from '../attendance/attendance.engine.js';
+import {
+  calcSegmentOverlapSec,
+  getPlaytimeResetState,
+  resolvePlaytimeCutoffs,
+  type PlaytimeCutoffs,
+} from '../playtime/playtime-reset.service.js';
 
 export async function discordRoutes(app: FastifyInstance) {
   // =========================================================================
@@ -323,27 +329,12 @@ export async function discordRoutes(app: FastifyInstance) {
     if (!player) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Data karakter tidak ditemukan.');
 
     const todayStr = toWibDateString(new Date());
-    const week = getWibWeekRange(todayStr);
     const month = getWibMonthRange(todayStr);
 
-    const [todayAgg, weekAgg, monthAgg, monthDaily, recentSessions] = await Promise.all([
-      prisma.sessionDailySegment.aggregate({
-        _sum: { durationSec: true },
-        where: { playerId: player.id, attendanceDate: parseSqlDate(todayStr) },
-      }),
-      prisma.sessionDailySegment.aggregate({
-        _sum: { durationSec: true },
-        where: {
-          playerId: player.id,
-          attendanceDate: { gte: parseSqlDate(week.startDate), lte: parseSqlDate(week.endDate) },
-        },
-      }),
-      prisma.sessionDailySegment.aggregate({
-        _sum: { durationSec: true },
-        where: {
-          playerId: player.id,
-          attendanceDate: { gte: parseSqlDate(month.startDate), lte: parseSqlDate(month.endDate) },
-        },
+    const [playerSegments, monthDaily, recentSessions, resetState] = await Promise.all([
+      prisma.sessionDailySegment.findMany({
+        where: { playerId: player.id },
+        select: { gangId: true, segmentStartAt: true, segmentEndAt: true, durationSec: true },
       }),
       prisma.attendanceDaily.findMany({
         where: {
@@ -357,7 +348,18 @@ export async function discordRoutes(app: FastifyInstance) {
         orderBy: { loginAt: 'desc' },
         take: 10,
       }),
+      getPlaytimeResetState(),
     ]);
+
+    let todaySec = 0;
+    let weekSec = 0;
+    let monthSec = 0;
+    for (const seg of playerSegments) {
+      const c = resolvePlaytimeCutoffs(resetState, todayStr, seg.gangId);
+      todaySec += calcSegmentOverlapSec(seg, c.todayStartUtc, c.todayEndUtc);
+      weekSec += calcSegmentOverlapSec(seg, c.weekStartUtc, c.weekEndUtc);
+      monthSec += calcSegmentOverlapSec(seg, c.monthStartUtc, c.monthEndUtc);
+    }
 
     const todayRow = monthDaily.find((d) => formatSqlDate(d.attendanceDate) === todayStr);
     const presentDays = monthDaily.filter((d) => d.status === 'PRESENT').length;
@@ -371,9 +373,9 @@ export async function discordRoutes(app: FastifyInstance) {
       isOnline: player.isOnline,
       todayStatus: todayRow?.status ?? 'ABSENT',
       playtime: {
-        todaySec: todayAgg._sum.durationSec ?? 0,
-        weekSec: weekAgg._sum.durationSec ?? 0,
-        monthSec: monthAgg._sum.durationSec ?? 0,
+        todaySec,
+        weekSec,
+        monthSec,
       },
       monthlyAttendance: {
         presentDays,
@@ -422,34 +424,39 @@ export async function discordRoutes(app: FastifyInstance) {
     });
 
     const todayStr = toWibDateString(new Date());
-    const todaySql = parseSqlDate(todayStr);
-    const week = getWibWeekRange(todayStr);
-    const weekStart = parseSqlDate(week.startDate);
-    const weekEnd = parseSqlDate(week.endDate);
 
     const playerIds = members.map((m) => m.id);
-    const segments =
+    const [segments, resetState] = await Promise.all([
       playerIds.length > 0
-        ? await prisma.sessionDailySegment.findMany({
+        ? prisma.sessionDailySegment.findMany({
             where: { playerId: { in: playerIds } },
-            select: { playerId: true, attendanceDate: true, durationSec: true },
+            select: { playerId: true, gangId: true, segmentStartAt: true, segmentEndAt: true, durationSec: true },
           })
-        : [];
+        : Promise.resolve([]),
+      getPlaytimeResetState(),
+    ]);
+
+    const cutoffsByGang = new Map<string, PlaytimeCutoffs>();
+    const getCutoffs = (gangId: string) => {
+      let c = cutoffsByGang.get(gangId);
+      if (!c) {
+        c = resolvePlaytimeCutoffs(resetState, todayStr, gangId);
+        cutoffsByGang.set(gangId, c);
+      }
+      return c;
+    };
 
     const agg = new Map<string, { todaySec: number; weekSec: number; totalSec: number }>();
     for (const seg of segments) {
+      const c = getCutoffs(seg.gangId);
       let bucket = agg.get(seg.playerId);
       if (!bucket) {
         bucket = { todaySec: 0, weekSec: 0, totalSec: 0 };
         agg.set(seg.playerId, bucket);
       }
-      bucket.totalSec += seg.durationSec;
-      if (seg.attendanceDate.getTime() === todaySql.getTime()) {
-        bucket.todaySec += seg.durationSec;
-      }
-      if (seg.attendanceDate >= weekStart && seg.attendanceDate <= weekEnd) {
-        bucket.weekSec += seg.durationSec;
-      }
+      bucket.todaySec += calcSegmentOverlapSec(seg, c.todayStartUtc, c.todayEndUtc);
+      bucket.weekSec += calcSegmentOverlapSec(seg, c.weekStartUtc, c.weekEndUtc);
+      bucket.totalSec += calcSegmentOverlapSec(seg, c.allTimeStartUtc, null);
     }
 
     return ok(
@@ -581,10 +588,18 @@ export async function discordRoutes(app: FastifyInstance) {
 
     if (!player) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Anggota tidak ditemukan dalam cakupan gang Anda.');
 
-    const total = await prisma.sessionDailySegment.aggregate({
-      _sum: { durationSec: true },
-      where: { playerId: player.id },
-    });
+    const [segs, resetState] = await Promise.all([
+      prisma.sessionDailySegment.findMany({
+        where: { playerId: player.id },
+        select: { gangId: true, segmentStartAt: true, segmentEndAt: true, durationSec: true },
+      }),
+      getPlaytimeResetState(),
+    ]);
+    const todayStr = toWibDateString(new Date());
+    const totalPlaytimeSec = segs.reduce((acc, seg) => {
+      const c = resolvePlaytimeCutoffs(resetState, todayStr, seg.gangId);
+      return acc + calcSegmentOverlapSec(seg, c.allTimeStartUtc, null);
+    }, 0);
 
     return ok({
       citizenId: player.citizenId,
@@ -594,7 +609,7 @@ export async function discordRoutes(app: FastifyInstance) {
       isOnline: player.isOnline,
       firstSeenAt: player.firstSeenAt,
       lastSeenAt: player.lastSeenAt,
-      totalPlaytimeSec: total._sum.durationSec ?? 0,
+      totalPlaytimeSec,
       totalSessions: player._count.sessions,
     });
   });
@@ -609,7 +624,7 @@ export async function discordRoutes(app: FastifyInstance) {
     const todayStr = toWibDateString(new Date());
     const week = getWibWeekRange(todayStr);
 
-    const [gangs, onlineMembers, totalMembers, weekAgg, todayDaily] = await Promise.all([
+    const [gangs, onlineMembers, totalMembers, todayDaily, resetState] = await Promise.all([
       prisma.gang.findMany({
         where: { isArchived: false },
         include: {
@@ -619,34 +634,36 @@ export async function discordRoutes(app: FastifyInstance) {
             where: {
               attendanceDate: { gte: parseSqlDate(week.startDate), lte: parseSqlDate(week.endDate) },
             },
-            select: { durationSec: true },
+            select: { segmentStartAt: true, segmentEndAt: true, durationSec: true },
           },
         },
       }),
       prisma.player.count({ where: { currentGangId: { not: null }, isOnline: true } }),
       prisma.player.count({ where: { currentGangId: { not: null } } }),
-      prisma.sessionDailySegment.aggregate({
-        _sum: { durationSec: true },
-        where: {
-          attendanceDate: { gte: parseSqlDate(week.startDate), lte: parseSqlDate(week.endDate) },
-        },
-      }),
       prisma.attendanceDaily.findMany({
         where: { attendanceDate: parseSqlDate(todayStr) },
         select: { status: true },
       }),
+      getPlaytimeResetState(),
     ]);
 
     const sortedGangs = gangs
-      .map((g) => ({
-        label: g.label,
-        gangKey: g.gangKey,
-        members: g._count.currentMembers,
-        online: g.currentMembers.length,
-        weeklyPlaytimeSec: g.sessionDailySegments.reduce((s, x) => s + x.durationSec, 0),
-      }))
+      .map((g) => {
+        const c = resolvePlaytimeCutoffs(resetState, todayStr, g.id);
+        return {
+          label: g.label,
+          gangKey: g.gangKey,
+          members: g._count.currentMembers,
+          online: g.currentMembers.length,
+          weeklyPlaytimeSec: g.sessionDailySegments.reduce(
+            (s, x) => s + calcSegmentOverlapSec(x, c.weekStartUtc, c.weekEndUtc),
+            0
+          ),
+        };
+      })
       .sort((a, b) => b.weeklyPlaytimeSec - a.weeklyPlaytimeSec);
 
+    const weeklyTotalPlaytimeSec = sortedGangs.reduce((s, g) => s + g.weeklyPlaytimeSec, 0);
     const present = todayDaily.filter((d) => d.status === 'PRESENT').length;
     const exempt = todayDaily.filter((d) => d.status === 'EXEMPT').length;
 
@@ -655,7 +672,7 @@ export async function discordRoutes(app: FastifyInstance) {
       totalGangs: gangs.length,
       totalMembers,
       onlineMembers,
-      weeklyTotalPlaytimeSec: weekAgg._sum.durationSec ?? 0,
+      weeklyTotalPlaytimeSec,
       todayAttendanceRate:
         todayDaily.length > 0 ? calculateAttendanceRate(present, todayDaily.length, exempt) : 0,
       mostActiveGang: sortedGangs[0] ?? null,
@@ -687,10 +704,18 @@ export async function discordRoutes(app: FastifyInstance) {
     });
     if (!player) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Player tidak ditemukan.');
 
-    const total = await prisma.sessionDailySegment.aggregate({
-      _sum: { durationSec: true },
-      where: { playerId: player.id },
-    });
+    const [segs, resetState] = await Promise.all([
+      prisma.sessionDailySegment.findMany({
+        where: { playerId: player.id },
+        select: { gangId: true, segmentStartAt: true, segmentEndAt: true, durationSec: true },
+      }),
+      getPlaytimeResetState(),
+    ]);
+    const todayStr = toWibDateString(new Date());
+    const totalPlaytimeSec = segs.reduce((acc, seg) => {
+      const c = resolvePlaytimeCutoffs(resetState, todayStr, seg.gangId);
+      return acc + calcSegmentOverlapSec(seg, c.allTimeStartUtc, null);
+    }, 0);
 
     return ok({
       citizenId: player.citizenId,
@@ -700,7 +725,7 @@ export async function discordRoutes(app: FastifyInstance) {
       isOnline: player.isOnline,
       firstSeenAt: player.firstSeenAt,
       lastSeenAt: player.lastSeenAt,
-      totalPlaytimeSec: total._sum.durationSec ?? 0,
+      totalPlaytimeSec,
       identifiers: Object.fromEntries(player.identifiers.map((i) => [i.identifierType, i.identifierValue])),
       recentGangs: player.memberships.map((m) => `${m.gang.label} (${m.gradeName})`),
     });
@@ -723,14 +748,23 @@ export async function discordRoutes(app: FastifyInstance) {
     });
     if (!gang) throw new AppError(404, 'RESOURCE_NOT_FOUND', `Gang "${gangKey}" tidak ditemukan.`);
 
-    const week = getWibWeekRange(toWibDateString(new Date()));
-    const weekAgg = await prisma.sessionDailySegment.aggregate({
-      _sum: { durationSec: true },
-      where: {
-        gangId: gang.id,
-        attendanceDate: { gte: parseSqlDate(week.startDate), lte: parseSqlDate(week.endDate) },
-      },
-    });
+    const todayStr = toWibDateString(new Date());
+    const week = getWibWeekRange(todayStr);
+    const [weekSegs, resetState] = await Promise.all([
+      prisma.sessionDailySegment.findMany({
+        where: {
+          gangId: gang.id,
+          attendanceDate: { gte: parseSqlDate(week.startDate), lte: parseSqlDate(week.endDate) },
+        },
+        select: { segmentStartAt: true, segmentEndAt: true, durationSec: true },
+      }),
+      getPlaytimeResetState(),
+    ]);
+    const cutoffs = resolvePlaytimeCutoffs(resetState, todayStr, gang.id);
+    const weeklyPlaytimeSec = weekSegs.reduce(
+      (s, x) => s + calcSegmentOverlapSec(x, cutoffs.weekStartUtc, cutoffs.weekEndUtc),
+      0
+    );
 
     return ok({
       gangKey: gang.gangKey,
@@ -739,9 +773,10 @@ export async function discordRoutes(app: FastifyInstance) {
       isArchived: gang.isArchived,
       memberCount: gang._count.currentMembers,
       onlineCount: gang.currentMembers.length,
-      weeklyPlaytimeSec: weekAgg._sum.durationSec ?? 0,
+      weeklyPlaytimeSec,
       minDailyMinutes: gang.attendanceRule?.minDailyMinutes ?? 30,
       weeklyTargetMinutes: gang.attendanceRule?.weeklyTargetMinutes ?? 600,
+      monthlyTargetMinutes: gang.attendanceRule?.monthlyTargetMinutes ?? 72000,
     });
   });
 

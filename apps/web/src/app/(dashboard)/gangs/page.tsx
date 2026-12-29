@@ -32,6 +32,9 @@ interface GangRow {
   memberCount: number;
   onlineCount: number;
   weeklyPlaytimeSec: number;
+  monthlyPlaytimeSec?: number;
+  monthlyTargetHours?: number;
+  monthlyProgressPct?: number;
   weeklyAttendanceRate: number;
 }
 
@@ -182,7 +185,7 @@ export default function GangsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Gang Management"
-        description="Kelola daftar gang Qbox, atur Room Chat Discord khusus per gang, dan kirim satu board nama & playtime tanpa spam login."
+        description="Kelola daftar gang Qbox, target AVG 1.200 jam/bulan, dan Room Chat Discord (auto-update tiap 3 jam: 00, 03, 06, 09, 12, 15, 18, 21 WIB)."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {canDiscord && (
@@ -312,7 +315,8 @@ export default function GangsPage() {
                   <tr>
                     <th className="px-4 py-3 font-medium">Gang & Key</th>
                     <th className="px-4 py-3 font-medium">Online / Anggota</th>
-                    <th className="px-4 py-3 font-medium">Playtime Minggu Ini</th>
+                    <th className="px-4 py-3 font-medium">Minggu Ini</th>
+                    <th className="px-4 py-3 font-medium">Bulan Ini / Target</th>
                     <th className="px-4 py-3 font-medium">Room Chat Discord</th>
                     <th className="px-4 py-3 font-medium">Status</th>
                     <th className="px-4 py-3 text-right font-medium">Aksi</th>
@@ -333,6 +337,17 @@ export default function GangsPage() {
                         </td>
                         <td className="px-4 py-3 font-mono text-xs tabular-nums">
                           {formatDuration(g.weeklyPlaytimeSec)}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs tabular-nums">
+                          <div>
+                            {formatDuration(g.monthlyPlaytimeSec ?? 0)}{' '}
+                            <span className="text-[var(--text-secondary)]">
+                              / {(g.monthlyTargetHours ?? 1200).toLocaleString('id-ID')}j
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-[var(--text-secondary)]">
+                            {g.monthlyProgressPct ?? 0}% tercapai
+                          </div>
                         </td>
                         <td className="px-4 py-3">
                           {g.discordChannelId ? (
@@ -404,7 +419,7 @@ export default function GangsPage() {
                       </tr>
                       {editingRoomId === g.id && canDiscord && (
                         <tr className="bg-[var(--bg-elevated)]/60">
-                          <td colSpan={6} className="px-4 py-3">
+                          <td colSpan={7} className="px-4 py-3">
                             <form
                               className="grid grid-cols-1 gap-3 md:grid-cols-12 md:items-end"
                               onSubmit={(e) => {

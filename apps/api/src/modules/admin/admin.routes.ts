@@ -16,6 +16,10 @@ import { recordAuditLog } from '../../lib/audit-logger.js';
 import { encryptAesGcm, sha256Hex } from '../../lib/crypto.js';
 import { AppError, ok } from '../../lib/errors.js';
 import { requireAnyPermission } from '../../plugins/auth-context.js';
+import {
+  PLAYTIME_RESET_PASSWORD_KEY,
+  PLAYTIME_RESET_WATERMARKS_KEY,
+} from '../playtime/playtime-reset.service.js';
 
 export async function adminRoutes(app: FastifyInstance) {
   // =========================================================================
@@ -419,7 +423,11 @@ export async function adminRoutes(app: FastifyInstance) {
 
   app.get('/settings', { preHandler: [requireAnyPermission(PERMISSIONS.SETTINGS_READ)] }, async () => {
     const settings = await prisma.systemSetting.findMany({ orderBy: { key: 'asc' } });
-    return ok(settings);
+    return ok(
+      settings
+        .filter((s) => s.key !== PLAYTIME_RESET_PASSWORD_KEY)
+        .map((s) => s)
+    );
   });
 
   app.put('/settings', { preHandler: [requireAnyPermission(PERMISSIONS.SETTINGS_WRITE)] }, async (request) => {
@@ -430,6 +438,21 @@ export async function adminRoutes(app: FastifyInstance) {
         description: z.string().optional(),
       })
       .parse(request.body);
+
+    if (body.key === PLAYTIME_RESET_PASSWORD_KEY) {
+      throw new AppError(
+        400,
+        'PROTECTED_SETTING',
+        'Gunakan menu khusus Password Reset Playtime untuk mengubah password reset.'
+      );
+    }
+    if (body.key === PLAYTIME_RESET_WATERMARKS_KEY) {
+      throw new AppError(
+        400,
+        'PROTECTED_SETTING',
+        'Gunakan fitur Reset Playtime untuk memperbarui watermark reset.'
+      );
+    }
 
     const prev = await prisma.systemSetting.findUnique({ where: { key: body.key } });
     const updated = await prisma.systemSetting.upsert({

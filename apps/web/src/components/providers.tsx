@@ -85,6 +85,11 @@ function AuthAndLiveProvider({ children }: { children: React.ReactNode }) {
       source.addEventListener('session.closed', invalidateLive);
       source.addEventListener('gang.switched', invalidateLive);
       source.addEventListener('gangs.synced', invalidateLive);
+      source.addEventListener('playtime.reset', () => {
+        invalidateLive();
+        qc.invalidateQueries({ queryKey: ['public', 'playtime'] });
+        qc.invalidateQueries({ queryKey: ['playtime'] });
+      });
       source.addEventListener('bridge.status', () => {
         qc.invalidateQueries({ queryKey: ['dashboard'] });
         qc.invalidateQueries({ queryKey: ['servers'] });

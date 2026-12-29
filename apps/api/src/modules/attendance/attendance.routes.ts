@@ -6,9 +6,12 @@ import {
   addCalendarDays,
   calculateAttendanceRate,
   createExemptionSchema,
+  formatAttendanceWindowLabel,
   formatSqlDate,
+  getActiveAttendanceDateWib,
   getWibMonthRange,
   getWibWeekRange,
+  isWithinAttendanceWindowWib,
   paginationQuerySchema,
   parseSqlDate,
   PERMISSIONS,
@@ -27,6 +30,7 @@ import {
   computeInactivityList,
   computeMemberRanking,
   recomputeAttendanceRange,
+  resolveAttendanceWindowConfig,
 } from './attendance.engine.js';
 
 export async function attendanceRoutes(app: FastifyInstance) {
@@ -67,7 +71,12 @@ export async function attendanceRoutes(app: FastifyInstance) {
         limit?: string;
       };
       const { page, limit } = paginationQuerySchema.parse(q);
-      const dateStr = q.date && /^\d{4}-\d{2}-\d{2}$/.test(q.date) ? q.date : toWibDateString(new Date());
+      const winCfg = await resolveAttendanceWindowConfig();
+      const now = new Date();
+      const dateStr =
+        q.date && /^\d{4}-\d{2}-\d{2}$/.test(q.date)
+          ? q.date
+          : getActiveAttendanceDateWib(now, winCfg.startHour, winCfg.endHour);
       const { gangIds, playerId } = resolveScopedFilters(user, q.gangId);
 
       const where: Record<string, unknown> = {
@@ -118,6 +127,12 @@ export async function attendanceRoutes(app: FastifyInstance) {
       return ok(
         {
           date: dateStr,
+          attendanceWindow: {
+            startHour: winCfg.startHour,
+            endHour: winCfg.endHour,
+            label: formatAttendanceWindowLabel(winCfg.startHour, winCfg.endHour),
+            isActiveNow: isWithinAttendanceWindowWib(now, winCfg.startHour, winCfg.endHour),
+          },
           summary: {
             totalMembers: allForSummary.length,
             present,

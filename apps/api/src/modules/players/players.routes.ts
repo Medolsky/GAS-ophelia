@@ -5,7 +5,6 @@ import { prisma } from '@gas/db';
 import {
   calculateAttendanceRate,
   getWibMonthRange,
-  getWibWeekRange,
   paginationQuerySchema,
   parseSqlDate,
   PERMISSIONS,
@@ -17,6 +16,12 @@ import {
   requireAnyPermission,
   serializeIdentifiersForUser,
 } from '../../plugins/auth-context.js';
+import {
+  calcSegmentOverlapSec,
+  getPlaytimeResetState,
+  resolvePlaytimeCutoffs,
+  type PlaytimeCutoffs,
+} from '../playtime/playtime-reset.service.js';
 
 export async function playersRoutes(app: FastifyInstance) {
   app.get(
@@ -64,12 +69,8 @@ export async function playersRoutes(app: FastifyInstance) {
       }
 
       const todayStr = toWibDateString(new Date());
-      const todaySql = parseSqlDate(todayStr);
-      const week = getWibWeekRange(todayStr);
-      const weekStart = parseSqlDate(week.startDate);
-      const weekEnd = parseSqlDate(week.endDate);
 
-      const [total, players] = await Promise.all([
+      const [total, players, resetState] = await Promise.all([
         prisma.player.count({ where }),
         prisma.player.findMany({
           where,
@@ -81,6 +82,7 @@ export async function playersRoutes(app: FastifyInstance) {
           skip: (page - 1) * limit,
           take: limit,
         }),
+        getPlaytimeResetState(),
       ]);
 
       const playerIds = players.map((p) => p.id);
@@ -88,29 +90,37 @@ export async function playersRoutes(app: FastifyInstance) {
         playerIds.length > 0
           ? await prisma.sessionDailySegment.findMany({
               where: { playerId: { in: playerIds } },
-              select: { playerId: true, attendanceDate: true, durationSec: true },
+              select: { playerId: true, gangId: true, segmentStartAt: true, segmentEndAt: true, durationSec: true },
             })
           : [];
 
-      const agg = new Map<string, { todaySec: number; weekSec: number; totalSec: number }>();
+      const cutoffsByGang = new Map<string, PlaytimeCutoffs>();
+      const getCutoffs = (gangId: string) => {
+        let c = cutoffsByGang.get(gangId);
+        if (!c) {
+          c = resolvePlaytimeCutoffs(resetState, todayStr, gangId);
+          cutoffsByGang.set(gangId, c);
+        }
+        return c;
+      };
+
+      const agg = new Map<string, { todaySec: number; weekSec: number; monthSec: number; totalSec: number }>();
       for (const seg of segments) {
+        const cutoffs = getCutoffs(seg.gangId);
         let bucket = agg.get(seg.playerId);
         if (!bucket) {
-          bucket = { todaySec: 0, weekSec: 0, totalSec: 0 };
+          bucket = { todaySec: 0, weekSec: 0, monthSec: 0, totalSec: 0 };
           agg.set(seg.playerId, bucket);
         }
-        bucket.totalSec += seg.durationSec;
-        if (seg.attendanceDate.getTime() === todaySql.getTime()) {
-          bucket.todaySec += seg.durationSec;
-        }
-        if (seg.attendanceDate >= weekStart && seg.attendanceDate <= weekEnd) {
-          bucket.weekSec += seg.durationSec;
-        }
+        bucket.todaySec += calcSegmentOverlapSec(seg, cutoffs.todayStartUtc, cutoffs.todayEndUtc);
+        bucket.weekSec += calcSegmentOverlapSec(seg, cutoffs.weekStartUtc, cutoffs.weekEndUtc);
+        bucket.monthSec += calcSegmentOverlapSec(seg, cutoffs.monthStartUtc, cutoffs.monthEndUtc);
+        bucket.totalSec += calcSegmentOverlapSec(seg, cutoffs.allTimeStartUtc, null);
       }
 
       return ok(
         players.map((p) => {
-          const stats = agg.get(p.id) ?? { todaySec: 0, weekSec: 0, totalSec: 0 };
+          const stats = agg.get(p.id) ?? { todaySec: 0, weekSec: 0, monthSec: 0, totalSec: 0 };
           return {
             id: p.id,
             citizenId: p.citizenId,
@@ -123,6 +133,7 @@ export async function playersRoutes(app: FastifyInstance) {
             lastSeenAt: p.lastSeenAt,
             todayPlaytimeSec: stats.todaySec,
             weeklyPlaytimeSec: stats.weekSec,
+            monthlyPlaytimeSec: stats.monthSec,
             totalPlaytimeSec: stats.totalSec,
             totalSessions: p._count.sessions,
           };
@@ -169,31 +180,12 @@ export async function playersRoutes(app: FastifyInstance) {
       assertPlayerScope(user, player.id, player.currentGangId);
 
       const todayStr = toWibDateString(new Date());
-      const week = getWibWeekRange(todayStr);
       const month = getWibMonthRange(todayStr);
 
-      const [totalAgg, todayAgg, weekAgg, monthAgg, monthDaily, recentSessions] = await Promise.all([
-        prisma.sessionDailySegment.aggregate({
-          _sum: { durationSec: true },
+      const [playerSegments, monthDaily, recentSessions, resetState] = await Promise.all([
+        prisma.sessionDailySegment.findMany({
           where: { playerId: id },
-        }),
-        prisma.sessionDailySegment.aggregate({
-          _sum: { durationSec: true },
-          where: { playerId: id, attendanceDate: parseSqlDate(todayStr) },
-        }),
-        prisma.sessionDailySegment.aggregate({
-          _sum: { durationSec: true },
-          where: {
-            playerId: id,
-            attendanceDate: { gte: parseSqlDate(week.startDate), lte: parseSqlDate(week.endDate) },
-          },
-        }),
-        prisma.sessionDailySegment.aggregate({
-          _sum: { durationSec: true },
-          where: {
-            playerId: id,
-            attendanceDate: { gte: parseSqlDate(month.startDate), lte: parseSqlDate(month.endDate) },
-          },
+          select: { gangId: true, segmentStartAt: true, segmentEndAt: true, durationSec: true },
         }),
         prisma.attendanceDaily.findMany({
           where: {
@@ -208,7 +200,30 @@ export async function playersRoutes(app: FastifyInstance) {
           orderBy: { loginAt: 'desc' },
           take: 30,
         }),
+        getPlaytimeResetState(),
       ]);
+
+      const cutoffsByGang = new Map<string, PlaytimeCutoffs>();
+      const getCutoffs = (gangId: string) => {
+        let c = cutoffsByGang.get(gangId);
+        if (!c) {
+          c = resolvePlaytimeCutoffs(resetState, todayStr, gangId);
+          cutoffsByGang.set(gangId, c);
+        }
+        return c;
+      };
+
+      let totalPlaytimeSec = 0;
+      let dailyPlaytimeSec = 0;
+      let weeklyPlaytimeSec = 0;
+      let monthlyPlaytimeSec = 0;
+      for (const seg of playerSegments) {
+        const c = getCutoffs(seg.gangId);
+        dailyPlaytimeSec += calcSegmentOverlapSec(seg, c.todayStartUtc, c.todayEndUtc);
+        weeklyPlaytimeSec += calcSegmentOverlapSec(seg, c.weekStartUtc, c.weekEndUtc);
+        monthlyPlaytimeSec += calcSegmentOverlapSec(seg, c.monthStartUtc, c.monthEndUtc);
+        totalPlaytimeSec += calcSegmentOverlapSec(seg, c.allTimeStartUtc, null);
+      }
 
       const presentDays = monthDaily.filter((d) => d.status === 'PRESENT').length;
       const exemptDays = monthDaily.filter((d) => d.status === 'EXEMPT').length;
@@ -239,10 +254,10 @@ export async function playersRoutes(app: FastifyInstance) {
           isOnline: player.isOnline,
           firstSeenAt: player.firstSeenAt,
           lastSeenAt: player.lastSeenAt,
-          totalPlaytimeSec: totalAgg._sum.durationSec ?? 0,
-          dailyPlaytimeSec: todayAgg._sum.durationSec ?? 0,
-          weeklyPlaytimeSec: weekAgg._sum.durationSec ?? 0,
-          monthlyPlaytimeSec: monthAgg._sum.durationSec ?? 0,
+          totalPlaytimeSec,
+          dailyPlaytimeSec,
+          weeklyPlaytimeSec,
+          monthlyPlaytimeSec,
           monthlyAttendanceRate:
             monthDaily.length > 0 ? calculateAttendanceRate(presentDays, monthDaily.length, exemptDays) : 0,
           totalSessions: player._count.sessions,

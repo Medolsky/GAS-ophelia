@@ -126,10 +126,12 @@ export const adminCommands: BotCommand[] = [
           weeklyPlaytimeSec: number;
           minDailyMinutes: number;
           weeklyTargetMinutes: number;
+          monthlyTargetMinutes?: number;
         }>(`/discord/bot/admin-gang?gangKey=${encodeURIComponent(gangKey)}`, {
           discordUserId: interaction.user.id,
         });
 
+        const monthlyHours = Math.round(((data.monthlyTargetMinutes ?? 72000) / 60) * 10) / 10;
         const embed = baseEmbed(`[Admin] Gang Detail — ${data.label}`).addFields(
           { name: 'Internal Key', value: `\`${data.gangKey}\``, inline: true },
           {
@@ -140,8 +142,8 @@ export const adminCommands: BotCommand[] = [
           { name: 'Online / Total', value: `${data.onlineCount} / ${data.memberCount}`, inline: true },
           { name: 'Playtime Minggu Ini', value: formatDuration(data.weeklyPlaytimeSec), inline: true },
           {
-            name: 'Target Gang',
-            value: `Min hadir: ${data.minDailyMinutes}m · Target mingguan: ${Math.round(data.weeklyTargetMinutes / 60)}j`,
+            name: 'Target & Absensi Gang',
+            value: `Min hadir: ${data.minDailyMinutes}m (19:00–02:00 WIB) · Mingguan: ${Math.round(data.weeklyTargetMinutes / 60)}j · Bulanan: ${monthlyHours.toLocaleString('id-ID')}j`,
           }
         );
 

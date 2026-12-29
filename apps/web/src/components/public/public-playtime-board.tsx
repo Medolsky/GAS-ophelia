@@ -5,7 +5,9 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowsClockwise,
+  CheckCircle,
   Clock,
+  LockKey,
   MagnifyingGlass,
   Moon,
   SignIn,
@@ -17,6 +19,10 @@ import { formatDuration, formatWibDateTime } from '@gas/shared';
 import { apiFetch, buildQueryString } from '@/lib/api';
 import { useAuth, useTheme } from '@/components/providers';
 import {
+  PlaytimeResetModal,
+  type PlaytimeResetResult,
+} from '@/components/playtime/playtime-reset-modal';
+import {
   Button,
   EmptyState,
   ErrorState,
@@ -25,6 +31,12 @@ import {
   StatusBadge,
   TableSkeleton,
 } from '@/components/ui/primitives';
+
+interface ActiveResetsSummary {
+  weeklyResetAt: string | null;
+  monthlyResetAt: string | null;
+  allTimeResetAt: string | null;
+}
 
 interface PublicGangSummary {
   id: string;
@@ -35,7 +47,12 @@ interface PublicGangSummary {
   onlineCount: number;
   todayPlaytimeSec: number;
   weeklyPlaytimeSec: number;
+  monthlyPlaytimeSec: number;
+  monthlyTargetHours?: number;
+  monthlyTargetSec?: number;
+  monthlyProgressPct?: number;
   totalPlaytimeSec: number;
+  activeResets?: ActiveResetsSummary;
 }
 
 interface PublicPlayerRow {
@@ -56,13 +73,32 @@ interface PublicPlayerRow {
 interface PublicPlaytimeResponse {
   todayWib: string;
   weekRange: { startDate: string; endDate: string };
+  monthRange?: { startDate: string; endDate: string };
   updatedAt: string;
+  attendanceWindow?: {
+    startHour: number;
+    endHour: number;
+    label: string;
+    isActiveNow: boolean;
+  };
+  discordSchedule?: {
+    intervalHours: number;
+    hoursWib: number[];
+    nextSlot: { hourWib: number; label: string; isoUtc: string };
+  };
+  resetInfo?: {
+    global: ActiveResetsSummary;
+    byGangKey: Record<string, ActiveResetsSummary>;
+  };
   summary: {
     totalGangs: number;
     totalMembers: number;
     onlineMembers: number;
     totalPlaytimeTodaySec: number;
     totalPlaytimeWeekSec: number;
+    totalPlaytimeMonthSec: number;
+    avgMonthlyPlaytimePerGangSec?: number;
+    monthlyTargetHoursPerGang?: number;
     totalPlaytimeAllSec: number;
   };
   gangs: PublicGangSummary[];
@@ -81,7 +117,9 @@ export function PublicPlaytimeBoard() {
   const [selectedGangKey, setSelectedGangKey] = useState('');
   const [search, setSearch] = useState('');
   const [onlineFilter, setOnlineFilter] = useState('');
-  const [sortBy, setSortBy] = useState<'total' | 'week' | 'today' | 'name'>('total');
+  const [sortBy, setSortBy] = useState<'total' | 'month' | 'week' | 'today' | 'name'>('total');
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
 
   const query = useQuery({
     queryKey: ['public', 'playtime', { selectedGangKey, onlineFilter, sortBy }],
@@ -95,7 +133,8 @@ export function PublicPlaytimeBoard() {
           })}`
         )
       ).data,
-    refetchInterval: 30_000,
+    retry: 1,
+    refetchInterval: (q) => (q.state.status === 'error' ? false : 30_000),
   });
 
   const data = query.data;
@@ -118,6 +157,17 @@ export function PublicPlaytimeBoard() {
     [data?.gangs, selectedGangKey]
   );
 
+  const activeResets: ActiveResetsSummary | undefined = activeGang
+    ? activeGang.activeResets ?? data?.resetInfo?.byGangKey?.[activeGang.gangKey]
+    : data?.resetInfo?.global;
+
+  const handleResetSuccess = (res: PlaytimeResetResult) => {
+    setResetNotice(
+      `Playtime ${res.periodLabel} untuk ${res.gangLabel} berhasil direset pada ${formatWibDateTime(res.resetAt)}.`
+    );
+    void query.refetch();
+  };
+
   return (
     <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Clean Single-Line Top Bar */}
@@ -139,6 +189,16 @@ export function PublicPlaytimeBoard() {
 
           <div className="flex items-center gap-2">
             <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setResetModalOpen(true)}
+              title="Reset playtime mingguan, bulanan, atau all time dengan password"
+            >
+              <LockKey size={15} />
+              <span className="hidden sm:inline">Reset Playtime</span>
+              <span className="sm:hidden">Reset</span>
+            </Button>
+            <Button
               variant="ghost"
               size="sm"
               onClick={() => void query.refetch()}
@@ -147,7 +207,7 @@ export function PublicPlaytimeBoard() {
               title="Muat ulang data"
             >
               <ArrowsClockwise size={16} className={query.isFetching ? 'animate-spin' : ''} />
-              <span className="hidden sm:inline">Refresh</span>
+              <span className="hidden md:inline">Refresh</span>
             </Button>
             <Button
               variant="ghost"
@@ -187,19 +247,44 @@ export function PublicPlaytimeBoard() {
             <p className="mt-1 text-sm text-[var(--text-secondary)]">
               {activeGang
                 ? `${activeGang.memberCount} pemegang kunci gang · ${activeGang.onlineCount} sedang online di kota.`
-                : 'Pantau playtime harian, mingguan, dan total seluruh anggota gang Ophelia Roleplay secara langsung tanpa login.'}
+                : 'Pantau playtime harian, mingguan, bulanan, dan all time seluruh anggota gang Ophelia Roleplay secara langsung.'}
             </p>
           </div>
           {data && (
-            <div className="flex items-center gap-2 font-mono text-xs text-[var(--text-secondary)]">
-              <Clock size={14} />
-              <span>Terakhir diperbarui: {formatWibDateTime(data.updatedAt)}</span>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--text-secondary)]">
+              <StatusBadge
+                tone={data.attendanceWindow?.isActiveNow ? 'present' : 'neutral'}
+                liveDot={Boolean(data.attendanceWindow?.isActiveNow)}
+              >
+                Absensi: {data.attendanceWindow?.label ?? '19:00 – 02:00 WIB'}
+              </StatusBadge>
+              <span className="inline-flex items-center gap-1.5">
+                <Clock size={14} />
+                <span>Update: {formatWibDateTime(data.updatedAt)}</span>
+              </span>
             </div>
           )}
         </div>
 
-        {/* Unified Metric Bar */}
-        <Panel className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] md:grid-cols-4 md:divide-x md:divide-y-0">
+        {/* Reset Success Notice */}
+        {resetNotice && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-600/30 bg-emerald-600/10 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+            <div className="flex items-center gap-2">
+              <CheckCircle size={16} weight="fill" className="shrink-0" />
+              <span>{resetNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setResetNotice(null)}
+              className="font-medium opacity-75 hover:opacity-100 cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
+
+        {/* Unified Metric Bar: Online + Hari Ini + Minggu Ini + Bulan Ini + All Time */}
+        <Panel className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] md:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
           <div className="p-4">
             <div className="text-xs text-[var(--text-secondary)]">Anggota Online / Total</div>
             <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
@@ -232,10 +317,55 @@ export function PublicPlaytimeBoard() {
                     activeGang ? activeGang.weeklyPlaytimeSec : data?.summary.totalPlaytimeWeekSec ?? 0
                   )}
             </div>
+            {activeResets?.weeklyResetAt && (
+              <div className="mt-1 font-mono text-[10px] text-[var(--text-secondary)]">
+                Reset: {formatWibDateTime(activeResets.weeklyResetAt)}
+              </div>
+            )}
           </div>
 
           <div className="p-4">
-            <div className="text-xs text-[var(--text-secondary)]">Total Playtime Terakumulasi</div>
+            <div className="flex items-center justify-between gap-1 text-xs text-[var(--text-secondary)]">
+              <span>Playtime Bulan Ini</span>
+              <span className="font-mono text-[10px]">
+                Target {(activeGang?.monthlyTargetHours ?? data?.summary.monthlyTargetHoursPerGang ?? 1200).toLocaleString('id-ID')}j
+              </span>
+            </div>
+            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
+              {query.isLoading
+                ? '—'
+                : fmtPlaytime(
+                    activeGang ? activeGang.monthlyPlaytimeSec : data?.summary.totalPlaytimeMonthSec ?? 0
+                  )}
+            </div>
+            {!query.isLoading && data && (
+              activeGang ? (
+                <div className="mt-1.5 space-y-1">
+                  <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                    <div
+                      className="h-full rounded-full bg-[var(--accent-primary)] transition-all"
+                      style={{ width: `${Math.min(100, activeGang.monthlyProgressPct ?? 0)}%` }}
+                    />
+                  </div>
+                  <div className="font-mono text-[10px] text-[var(--text-secondary)] tabular-nums">
+                    {activeGang.monthlyProgressPct ?? 0}% dari target {(activeGang.monthlyTargetHours ?? 1200).toLocaleString('id-ID')} jam/bulan
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-1 font-mono text-[10px] text-[var(--text-secondary)] tabular-nums">
+                  AVG/gang: {fmtPlaytime(data.summary.avgMonthlyPlaytimePerGangSec ?? 0)} / {(data.summary.monthlyTargetHoursPerGang ?? 1200).toLocaleString('id-ID')}j
+                </div>
+              )
+            )}
+            {activeResets?.monthlyResetAt && (
+              <div className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                Reset: {formatWibDateTime(activeResets.monthlyResetAt)}
+              </div>
+            )}
+          </div>
+
+          <div className="col-span-2 p-4 md:col-span-1">
+            <div className="text-xs text-[var(--text-secondary)]">All Time Playtime</div>
             <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
               {query.isLoading
                 ? '—'
@@ -243,6 +373,11 @@ export function PublicPlaytimeBoard() {
                     activeGang ? activeGang.totalPlaytimeSec : data?.summary.totalPlaytimeAllSec ?? 0
                   )}
             </div>
+            {activeResets?.allTimeResetAt && (
+              <div className="mt-1 font-mono text-[10px] text-[var(--text-secondary)]">
+                Reset: {formatWibDateTime(activeResets.allTimeResetAt)}
+              </div>
+            )}
           </div>
         </Panel>
 
@@ -252,7 +387,7 @@ export function PublicPlaytimeBoard() {
             <button
               type="button"
               onClick={() => setSelectedGangKey('')}
-              className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                 selectedGangKey === ''
                   ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
@@ -270,7 +405,7 @@ export function PublicPlaytimeBoard() {
                   key={g.id}
                   type="button"
                   onClick={() => setSelectedGangKey(selected ? '' : g.gangKey)}
-                  className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                     selected
                       ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
@@ -318,9 +453,12 @@ export function PublicPlaytimeBoard() {
           <div className="md:col-span-3">
             <Select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as 'total' | 'week' | 'today' | 'name')}
+              onChange={(e) =>
+                setSortBy(e.target.value as 'total' | 'month' | 'week' | 'today' | 'name')
+              }
             >
-              <option value="total">Urutkan: Total Playtime</option>
+              <option value="total">Urutkan: All Time Playtime</option>
+              <option value="month">Urutkan: Playtime Bulan Ini</option>
               <option value="week">Urutkan: Playtime Minggu Ini</option>
               <option value="today">Urutkan: Playtime Hari Ini</option>
               <option value="name">Urutkan: Nama A–Z</option>
@@ -337,7 +475,7 @@ export function PublicPlaytimeBoard() {
         ) : (
           <Panel>
             {query.isLoading ? (
-              <TableSkeleton rows={10} cols={7} />
+              <TableSkeleton rows={10} cols={8} />
             ) : visiblePlayers.length === 0 ? (
               <EmptyState
                 title="Tidak ada data player yang cocok"
@@ -359,7 +497,8 @@ export function PublicPlaytimeBoard() {
                         <th className="px-4 py-3 font-medium">Status</th>
                         <th className="px-4 py-3 text-right font-medium">Hari Ini</th>
                         <th className="px-4 py-3 text-right font-medium">Minggu Ini</th>
-                        <th className="px-4 py-3 text-right font-medium">Total Playtime</th>
+                        <th className="px-4 py-3 text-right font-medium">Bulan Ini</th>
+                        <th className="px-4 py-3 text-right font-medium">All Time</th>
                         <th className="px-4 py-3 text-right font-medium">Terakhir Online</th>
                       </tr>
                     </thead>
@@ -393,6 +532,9 @@ export function PublicPlaytimeBoard() {
                           <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
                             {fmtPlaytime(p.weeklyPlaytimeSec)}
                           </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
+                            {fmtPlaytime(p.monthlyPlaytimeSec)}
+                          </td>
                           <td className="px-4 py-3 text-right font-mono text-xs font-semibold tabular-nums">
                             {fmtPlaytime(p.totalPlaytimeSec)}
                           </td>
@@ -409,13 +551,24 @@ export function PublicPlaytimeBoard() {
                     Menampilkan <strong className="text-[var(--text-primary)]">{visiblePlayers.length}</strong> anggota
                     {activeGang ? ` di ${activeGang.label}` : ' dari seluruh gang'}
                   </span>
-                  <span className="font-mono">Auto-refresh tiap 30 detik · Zona WIB (UTC+7)</span>
+                  <span className="font-mono">
+                    Update Bot Discord: 00, 03, 06, 09, 12, 15, 18, 21 WIB · Absensi 19:00–02:00 WIB
+                  </span>
                 </div>
               </>
             )}
           </Panel>
         )}
       </main>
+
+      <PlaytimeResetModal
+        open={resetModalOpen}
+        onClose={() => setResetModalOpen(false)}
+        gangs={data?.gangs.map((g) => ({ id: g.id, gangKey: g.gangKey, label: g.label })) ?? []}
+        defaultScopeValue={selectedGangKey}
+        scopeMode="gangKey"
+        onSuccess={handleResetSuccess}
+      />
     </div>
   );
 }

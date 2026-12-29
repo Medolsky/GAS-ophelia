@@ -36,6 +36,7 @@ const envSchema = z.object({
     .min(16)
     .default('gas_dev_bot_internal_secret_change_me_in_production_abcdef123456'),
   EXPORT_STORAGE_DIR: z.string().default('./exports'),
+  PLAYTIME_RESET_PASSWORD: z.string().optional().default(''),
   DISCORD_CLIENT_ID: z.string().optional().default(''),
   DISCORD_CLIENT_SECRET: z.string().optional().default(''),
   DISCORD_OAUTH_REDIRECT_URI: z

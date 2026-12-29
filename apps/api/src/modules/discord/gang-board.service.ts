@@ -3,11 +3,16 @@
 
 import { prisma, type NotificationCategory, type Prisma } from '@gas/db';
 import {
-  getWibMonthRange,
-  getWibWeekRange,
-  parseSqlDate,
+  DEFAULT_MONTHLY_GANG_TARGET_HOURS,
+  formatAttendanceWindowLabel,
   toWibDateString,
 } from '@gas/shared';
+import { resolveEffectiveRule } from '../attendance/attendance.engine.js';
+import {
+  calcSegmentOverlapSec,
+  getPlaytimeResetState,
+  resolvePlaytimeCutoffs,
+} from '../playtime/playtime-reset.service.js';
 
 export interface GangRosterMemberItem {
   playerId: string;
@@ -38,6 +43,11 @@ export interface GangRosterBoardPayload {
   totalMembers: number;
   totalTodayPlaytimeSec: number;
   totalWeekPlaytimeSec: number;
+  totalMonthPlaytimeSec: number;
+  monthlyTargetHours: number;
+  monthlyProgressPct: number;
+  attendanceWindowLabel: string;
+  scheduleLabel: string;
   totalAllTimePlaytimeSec: number;
   members: GangRosterMemberItem[];
 }
@@ -50,25 +60,21 @@ export async function buildGangRosterBoardPayload(
   if (!gang || gang.isArchived) return null;
 
   const todayWib = toWibDateString(new Date());
-  const todaySql = parseSqlDate(todayWib);
-  const week = getWibWeekRange(todayWib);
-  const month = getWibMonthRange(todayWib);
 
-  const [memberships, allSegments] = await Promise.all([
+  const [memberships, allSegments, resetState, effectiveRule] = await Promise.all([
     prisma.gangMembership.findMany({
       where: { gangId: gang.id, isCurrent: true },
       include: { player: true },
     }),
     prisma.sessionDailySegment.findMany({
       where: { gangId: gang.id },
-      select: { playerId: true, attendanceDate: true, durationSec: true },
+      select: { playerId: true, segmentStartAt: true, segmentEndAt: true, durationSec: true },
     }),
+    getPlaytimeResetState(),
+    resolveEffectiveRule(gang.serverId, gang.id),
   ]);
 
-  const weekStart = parseSqlDate(week.startDate);
-  const weekEnd = parseSqlDate(week.endDate);
-  const monthStart = parseSqlDate(month.startDate);
-  const monthEnd = parseSqlDate(month.endDate);
+  const cutoffs = resolvePlaytimeCutoffs(resetState, todayWib, gang.id);
 
   const aggByPlayer = new Map<
     string,
@@ -81,16 +87,10 @@ export async function buildGangRosterBoardPayload(
       bucket = { todaySec: 0, weekSec: 0, monthSec: 0, totalSec: 0 };
       aggByPlayer.set(seg.playerId, bucket);
     }
-    bucket.totalSec += seg.durationSec;
-    if (seg.attendanceDate.getTime() === todaySql.getTime()) {
-      bucket.todaySec += seg.durationSec;
-    }
-    if (seg.attendanceDate >= weekStart && seg.attendanceDate <= weekEnd) {
-      bucket.weekSec += seg.durationSec;
-    }
-    if (seg.attendanceDate >= monthStart && seg.attendanceDate <= monthEnd) {
-      bucket.monthSec += seg.durationSec;
-    }
+    bucket.todaySec += calcSegmentOverlapSec(seg, cutoffs.todayStartUtc, cutoffs.todayEndUtc);
+    bucket.weekSec += calcSegmentOverlapSec(seg, cutoffs.weekStartUtc, cutoffs.weekEndUtc);
+    bucket.monthSec += calcSegmentOverlapSec(seg, cutoffs.monthStartUtc, cutoffs.monthEndUtc);
+    bucket.totalSec += calcSegmentOverlapSec(seg, cutoffs.allTimeStartUtc, null);
   }
 
   const members: GangRosterMemberItem[] = memberships
@@ -122,6 +122,17 @@ export async function buildGangRosterBoardPayload(
       return a.characterName.localeCompare(b.characterName);
     });
 
+  const totalMonthPlaytimeSec = members.reduce((s, m) => s + m.monthPlaytimeSec, 0);
+  const monthlyTargetSec = Math.max(
+    3600,
+    (effectiveRule.monthlyTargetMinutes || DEFAULT_MONTHLY_GANG_TARGET_HOURS * 60) * 60
+  );
+  const monthlyTargetHours = Math.round((monthlyTargetSec / 3600) * 10) / 10;
+  const monthlyProgressPct = Math.min(
+    999,
+    Math.round((totalMonthPlaytimeSec / monthlyTargetSec) * 1000) / 10
+  );
+
   return {
     boardType: 'GANG_ROSTER_BOARD',
     gangId: gang.id,
@@ -137,6 +148,14 @@ export async function buildGangRosterBoardPayload(
     totalMembers: members.length,
     totalTodayPlaytimeSec: members.reduce((s, m) => s + m.todayPlaytimeSec, 0),
     totalWeekPlaytimeSec: members.reduce((s, m) => s + m.weekPlaytimeSec, 0),
+    totalMonthPlaytimeSec,
+    monthlyTargetHours,
+    monthlyProgressPct,
+    attendanceWindowLabel: formatAttendanceWindowLabel(
+      effectiveRule.attendanceWindowStartHour,
+      effectiveRule.attendanceWindowEndHour
+    ),
+    scheduleLabel: 'Tiap 3 jam (00, 03, 06, 09, 12, 15, 18, 21 WIB)',
     totalAllTimePlaytimeSec: members.reduce((s, m) => s + m.totalPlaytimeSec, 0),
     members,
   };

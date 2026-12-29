@@ -4,7 +4,14 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { DownloadSimple, Plus } from '@phosphor-icons/react';
-import { addCalendarDays, formatDuration, PERMISSIONS, toWibDateString } from '@gas/shared';
+import {
+  addCalendarDays,
+  formatDuration,
+  getActiveAttendanceDateWib,
+  isWithinAttendanceWindowWib,
+  PERMISSIONS,
+  toWibDateString,
+} from '@gas/shared';
 import { API_BASE_URL, apiFetch, buildQueryString } from '@/lib/api';
 import { useAuth } from '@/components/providers';
 import {
@@ -25,10 +32,13 @@ type TabMode = 'daily' | 'weekly' | 'monthly' | 'custom' | 'exemptions';
 export default function AttendancePage() {
   const qc = useQueryClient();
   const { hasPermission } = useAuth();
-  const today = toWibDateString(new Date());
+  const now = new Date();
+  const today = toWibDateString(now);
+  const activeShiftDate = getActiveAttendanceDateWib(now);
+  const isAttendanceOpenNow = isWithinAttendanceWindowWib(now);
 
   const [tab, setTab] = useState<TabMode>('daily');
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(activeShiftDate);
   const [month, setMonth] = useState(today.slice(0, 7));
   const [startDate, setStartDate] = useState(addCalendarDays(today, -6));
   const [endDate, setEndDate] = useState(today);
@@ -162,9 +172,12 @@ export default function AttendancePage() {
     <div className="space-y-6">
       <PageHeader
         title="Attendance Management"
-        description="Audit kehadiran harian, mingguan, bulanan, rentang kustom (WIB), dan pengecualian absensi."
+        description="Audit kehadiran harian (jam absensi 19:00 – 02:00 WIB), mingguan, bulanan, rentang kustom, dan pengecualian absensi."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge tone={isAttendanceOpenNow ? 'present' : 'neutral'} liveDot={isAttendanceOpenNow}>
+              Jam Absensi: 19:00 – 02:00 WIB
+            </StatusBadge>
             {canExport && (
               <Button variant="secondary" size="sm" onClick={handleCsvExport}>
                 <DownloadSimple size={15} />

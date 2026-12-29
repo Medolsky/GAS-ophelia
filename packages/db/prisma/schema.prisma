@@ -518,7 +518,7 @@ model AttendanceRule {
   scopeKey               String   @map("scope_key") @db.VarChar(64) // gangId or "DEFAULT"
   minDailyMinutes        Int      @default(30) @map("min_daily_minutes")
   weeklyTargetMinutes    Int      @default(600) @map("weekly_target_minutes")
-  monthlyTargetMinutes   Int      @default(2400) @map("monthly_target_minutes")
+  monthlyTargetMinutes   Int      @default(72000) @map("monthly_target_minutes")
   requiredDaysPerWeek    Int      @default(5) @map("required_days_per_week")
   activeWeekdays         Json     @map("active_weekdays") // JSON array [1,2,3,4,5,6,7]
   inactivityWarningDays  Int      @default(3) @map("inactivity_warning_days")

@@ -1,5 +1,8 @@
 // apps/api/src/jobs/scheduler.ts
-// Lightweight timezone-aware (WIB) background scheduler — runs cleanly with or without Redis
+// Timezone-aware (WIB) background scheduler:
+// - 60s stale session & bridge health sweeps
+// - Exact 3-hour Discord Gang Roster Board updates at 00, 03, 06, 09, 12, 15, 18, 21 WIB
+// - Daily/Weekly/Monthly attendance rollups after the 19:00–02:00 WIB attendance window closes (02:05+ WIB)
 
 import { unlinkSync, existsSync } from 'node:fs';
 import { prisma } from '@gas/db';
@@ -7,13 +10,16 @@ import {
   addCalendarDays,
   formatDuration,
   getIsoWeekday,
+  isDiscordRosterScheduleHourWib,
   toWibDateString,
   WIB_OFFSET_MS,
 } from '@gas/shared';
 import {
   computeInactivityList,
+  recomputeAttendanceForTouchedDates,
   recomputeDailyAttendanceForGang,
   recomputePeriodRollups,
+  syncLegacyDefaultTargets,
   syncSessionDailySegments,
 } from '../modules/attendance/attendance.engine.js';
 import {
@@ -67,9 +73,7 @@ async function sweepStaleSessions() {
         touchedDates = await syncSessionDailySegments(tx, updated);
       });
 
-      for (const d of touchedDates) {
-        await recomputeDailyAttendanceForGang(sess.serverId, sess.gangId, d);
-      }
+      await recomputeAttendanceForTouchedDates(sess.serverId, sess.gangId, touchedDates);
     }
   }
 }
@@ -119,8 +123,22 @@ async function checkScheduledWibJobs() {
   const dd = wib.getUTCDate();
   const weekday = getIsoWeekday(todayStr); // 1 = Monday
 
-  // Daily rollup & report at 00:05 WIB
-  if (hh === 0 && mm >= 5 && mm <= 10) {
+  // Per-gang Discord Roster Board update every 3 hours WIB: 00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00, 21:00
+  if (isDiscordRosterScheduleHourWib(hh) && mm >= 0 && mm <= 4) {
+    const slotLabel = `${String(hh).padStart(2, '0')}:00`;
+    const key = `roster-3h:${todayStr}:${slotLabel}`;
+    if (!completedScheduleKeys.has(key)) {
+      completedScheduleKeys.add(key);
+      await enqueueAllGangRosterBoards({
+        updateInPlace: true,
+        category: 'DAILY_REPORT',
+        periodLabel: `Update Terjadwal (${slotLabel} WIB)`,
+      });
+    }
+  }
+
+  // Daily rollup & report at 02:05 WIB (right after the 19:00–02:00 WIB attendance shift closes)
+  if (hh === 2 && mm >= 5 && mm <= 10) {
     const yesterday = addCalendarDays(todayStr, -1);
     const key = `daily:${yesterday}`;
     if (!completedScheduleKeys.has(key)) {
@@ -140,9 +158,9 @@ async function checkScheduledWibJobs() {
         await dispatchDiscordNotification({
           serverId: srv.id,
           category: 'DAILY_REPORT',
-          title: `Laporan Harian Otomatis (${yesterday} WIB)`,
+          title: `Laporan Absensi Harian (${yesterday} · 19:00–02:00 WIB)`,
           payload: {
-            period: yesterday,
+            period: `${yesterday} (19:00–02:00 WIB)`,
             gangs: summaryRows.map((s) => ({
               gangLabel: s.gang?.label ?? 'Global',
               present: s.presentMembers,
@@ -151,13 +169,6 @@ async function checkScheduledWibJobs() {
               rate: `${s.attendanceRate}%`,
             })),
           },
-        });
-        await enqueueAllGangRosterBoards({
-          serverId: srv.id,
-          updateInPlace: false,
-          category: 'DAILY_REPORT',
-          titlePrefix: 'Rekap Harian Gang',
-          periodLabel: `Rekap Harian (${yesterday} WIB)`,
         });
         const inactive = await computeInactivityList({ serverId: srv.id });
         const criticals = inactive.filter((i) => i.tier === 'INACTIVE' || i.tier === 'CRITICAL');
@@ -176,8 +187,8 @@ async function checkScheduledWibJobs() {
     }
   }
 
-  // Weekly rollup & report Monday 00:15 WIB
-  if (weekday === 1 && hh === 0 && mm >= 15 && mm <= 20) {
+  // Weekly rollup & report Monday 02:15 WIB (after Sunday's 19:00–02:00 WIB shift completes)
+  if (weekday === 1 && hh === 2 && mm >= 15 && mm <= 20) {
     const lastWeekAnchor = addCalendarDays(todayStr, -1);
     const key = `weekly:${lastWeekAnchor}`;
     if (!completedScheduleKeys.has(key)) {
@@ -191,19 +202,12 @@ async function checkScheduledWibJobs() {
           title: `Laporan Mingguan Otomatis (Akhir ${lastWeekAnchor} WIB)`,
           payload: { anchorDate: lastWeekAnchor },
         });
-        await enqueueAllGangRosterBoards({
-          serverId: srv.id,
-          updateInPlace: false,
-          category: 'WEEKLY_REPORT',
-          titlePrefix: 'Rekap Mingguan Gang',
-          periodLabel: `Rekap Mingguan (Akhir ${lastWeekAnchor} WIB)`,
-        });
       }
     }
   }
 
-  // Monthly rollup & report Day 1 at 00:30 WIB
-  if (dd === 1 && hh === 0 && mm >= 30 && mm <= 35) {
+  // Monthly rollup & report Day 1 at 02:30 WIB (after last day's 19:00–02:00 WIB shift completes)
+  if (dd === 1 && hh === 2 && mm >= 30 && mm <= 35) {
     const lastMonthAnchor = addCalendarDays(todayStr, -1);
     const key = `monthly:${lastMonthAnchor}`;
     if (!completedScheduleKeys.has(key)) {
@@ -216,13 +220,6 @@ async function checkScheduledWibJobs() {
           category: 'MONTHLY_REPORT',
           title: `Laporan Bulanan Otomatis (${lastMonthAnchor.slice(0, 7)} WIB)`,
           payload: { month: lastMonthAnchor.slice(0, 7) },
-        });
-        await enqueueAllGangRosterBoards({
-          serverId: srv.id,
-          updateInPlace: false,
-          category: 'MONTHLY_REPORT',
-          titlePrefix: 'Rekap Bulanan Gang',
-          periodLabel: `Rekap Bulanan (${lastMonthAnchor.slice(0, 7)} WIB)`,
         });
       }
     }
@@ -255,7 +252,13 @@ async function checkScheduledWibJobs() {
 
 export function startScheduler(log: { error: (obj: unknown, msg?: string) => void; info: (msg: string) => void }) {
   stopScheduler();
-  log.info('[GAS Scheduler] Started background timers (60s stale/bridge sweep, 300s digest flush, WIB cron)');
+  log.info(
+    '[GAS Scheduler] Started timers (60s sweep/cron, 3h Discord gang board at 00/03/06/09/12/15/18/21 WIB, attendance window 19:00–02:00 WIB)'
+  );
+
+  // Sync legacy default 2400m -> 72000m (1200h) and 19:00-02:00 window metadata non-fatally
+  void syncLegacyDefaultTargets().catch(() => {});
+  void checkScheduledWibJobs().catch((err) => log.error({ err }, 'initial WIB scheduled check failed'));
 
   intervals = [
     setInterval(() => {
@@ -265,9 +268,6 @@ export function startScheduler(log: { error: (obj: unknown, msg?: string) => voi
     }, 60_000),
     setInterval(() => {
       flushLoginLogoutDigests().catch((err) => log.error({ err }, 'digest flush failed'));
-      enqueueAllGangRosterBoards({ updateInPlace: true }).catch((err) =>
-        log.error({ err }, 'gang roster boards refresh failed')
-      );
     }, 300_000),
   ];
 }

@@ -26,7 +26,7 @@ function redactObject(value: unknown): unknown {
 
 export async function recordAuditLog(params: {
   actorUserId?: string | null;
-  actorType?: 'USER' | 'SYSTEM' | 'BRIDGE' | 'DISCORD_BOT';
+  actorType?: 'USER' | 'SYSTEM' | 'BRIDGE' | 'DISCORD_BOT' | 'PUBLIC_PASSWORD';
   action: string;
   targetType: string;
   targetId: string;

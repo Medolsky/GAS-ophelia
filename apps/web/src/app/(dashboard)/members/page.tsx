@@ -27,6 +27,7 @@ interface PlayerListItem {
   lastSeenAt: string;
   todayPlaytimeSec: number;
   weeklyPlaytimeSec: number;
+  monthlyPlaytimeSec?: number;
   totalPlaytimeSec: number;
   totalSessions: number;
 }
@@ -118,7 +119,8 @@ export default function MembersPage() {
                       <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3">Playtime Hari Ini</th>
                       <th className="px-4 py-3">Playtime Minggu Ini</th>
-                      <th className="px-4 py-3">Total Playtime</th>
+                      <th className="px-4 py-3">Playtime Bulan Ini</th>
+                      <th className="px-4 py-3">All Time</th>
                       <th className="px-4 py-3">Terakhir Terlihat (WIB)</th>
                     </tr>
                   </thead>
@@ -145,6 +147,9 @@ export default function MembersPage() {
                         </td>
                         <td className="px-4 py-3 font-mono text-xs tabular-nums">
                           {formatDuration(p.weeklyPlaytimeSec)}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs tabular-nums">
+                          {formatDuration(p.monthlyPlaytimeSec ?? 0)}
                         </td>
                         <td className="px-4 py-3 font-mono text-xs font-medium tabular-nums">
                           {formatDuration(p.totalPlaytimeSec)}

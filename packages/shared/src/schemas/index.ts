@@ -216,8 +216,8 @@ export const updateGangSchema = createGangSchema.partial().omit({ serverId: true
 
 export const updateGangRulesSchema = z.object({
   minDailyMinutes: z.number().int().min(1).max(1440),
-  weeklyTargetMinutes: z.number().int().min(10).max(10080),
-  monthlyTargetMinutes: z.number().int().min(30).max(44640),
+  weeklyTargetMinutes: z.number().int().min(10).max(200000),
+  monthlyTargetMinutes: z.number().int().min(30).max(600000),
   requiredDaysPerWeek: z.number().int().min(1).max(7),
   activeWeekdays: z.array(z.number().int().min(1).max(7)).min(1).max(7),
   inactivityWarningDays: z.number().int().min(1).max(60),
@@ -288,6 +288,21 @@ export const createServerSchema = z.object({
 
 export const invalidateSessionSchema = z.object({
   reason: z.string().min(3).max(500),
+});
+
+export const PLAYTIME_RESET_PERIODS = ['weekly', 'monthly', 'all_time'] as const;
+export type PlaytimeResetPeriod = (typeof PLAYTIME_RESET_PERIODS)[number];
+
+export const playtimeResetSchema = z.object({
+  period: z.enum(PLAYTIME_RESET_PERIODS),
+  password: z.string().min(1, 'Password wajib diisi.').max(200),
+  gangKey: z.string().trim().max(64).optional(),
+  gangId: z.string().uuid().optional(),
+  reason: z.string().trim().max(300).optional(),
+});
+
+export const updatePlaytimeResetPasswordSchema = z.object({
+  newPassword: z.string().min(6, 'Password reset minimal 6 karakter.').max(200),
 });
 
 export type SessionStatusFilter = (typeof SESSION_STATUSES)[number];

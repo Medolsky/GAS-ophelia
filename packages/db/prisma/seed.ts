@@ -134,17 +134,19 @@ async function main() {
     console.log(`[GAS Seed] Generated Bridge API Key (save once): gas_${keyId}.${secret}`);
   }
 
-  // 5. Default Attendance Rule for Server
+  // 5. Default Attendance Rule for Server (Target bulanan gang: AVG 1200 jam = 72000 menit)
   await prisma.attendanceRule.upsert({
     where: { serverId_scopeKey: { serverId: server.id, scopeKey: 'DEFAULT' } },
-    update: {},
+    update: {
+      monthlyTargetMinutes: 72000,
+    },
     create: {
       serverId: server.id,
       gangId: null,
       scopeKey: 'DEFAULT',
       minDailyMinutes: 30,
       weeklyTargetMinutes: 600,
-      monthlyTargetMinutes: 2400,
+      monthlyTargetMinutes: 72000,
       requiredDaysPerWeek: 5,
       activeWeekdays: [1, 2, 3, 4, 5, 6, 7],
       inactivityWarningDays: 3,
@@ -508,10 +510,15 @@ async function main() {
       valueJson: {
         minDailyMinutes: 30,
         weeklyTargetMinutes: 600,
-        monthlyTargetMinutes: 2400,
+        monthlyTargetMinutes: 72000,
+        monthlyGangTargetHours: 1200,
         requiredDaysPerWeek: 5,
+        attendanceWindowStartHour: 19,
+        attendanceWindowEndHour: 2,
+        discordRosterScheduleHoursWib: [0, 3, 6, 9, 12, 15, 18, 21],
       },
-      description: 'Target absensi default seluruh gang jika belum memiliki override.',
+      description:
+        'Target absensi default seluruh gang (AVG 1.200 jam/bulan, jam absensi 19:00–02:00 WIB, update Discord setiap 3 jam).',
     },
     {
       key: 'bridge.defaults',

@@ -20,11 +20,10 @@ import { AppError, ok } from '../../lib/errors.js';
 import { sseBus } from '../../lib/sse-bus.js';
 import { requireBridgeAuth } from '../../plugins/bridge-auth.js';
 import {
-  recomputeDailyAttendanceForGang,
+  recomputeAttendanceForTouchedDates,
   syncSessionDailySegments,
 } from '../attendance/attendance.engine.js';
 import { dispatchDiscordNotification } from '../discord/notification.service.js';
-import { enqueueGangRosterBoard } from '../discord/gang-board.service.js';
 
 async function upsertPlayerAndIdentifiers(
   tx: Prisma.TransactionClient,
@@ -316,9 +315,11 @@ async function handleSessionStartCore(params: {
   });
 
   for (const item of closedPreviousDates) {
-    await recomputeDailyAttendanceForGang(params.serverId, item.gangId, item.date);
+    await recomputeAttendanceForTouchedDates(params.serverId, item.gangId, [item.date]);
   }
-  await recomputeDailyAttendanceForGang(params.serverId, gang.id, toWibDateString(params.eventAt));
+  await recomputeAttendanceForTouchedDates(params.serverId, gang.id, [
+    toWibDateString(params.eventAt),
+  ]);
 
   sseBus.publish({
     event: 'session.started',
@@ -348,7 +349,6 @@ async function handleSessionStartCore(params: {
   });
 
   if (membershipAdded) {
-    await enqueueGangRosterBoard(gang.id, { updateInPlace: true }).catch(() => {});
     await dispatchDiscordNotification({
       serverId: params.serverId,
       gangId: gang.id,
@@ -473,13 +473,7 @@ async function handleSessionCloseCore(params: {
     touchedDates = await syncSessionDailySegments(tx, updated);
   });
 
-  for (const d of touchedDates) {
-    await recomputeDailyAttendanceForGang(params.serverId, session.gangId, d);
-  }
-
-  if (params.closeReason === 'GANG_REMOVED') {
-    await enqueueGangRosterBoard(session.gangId, { updateInPlace: true }).catch(() => {});
-  }
+  await recomputeAttendanceForTouchedDates(params.serverId, session.gangId, touchedDates);
 
   sseBus.publish({
     event: 'session.closed',
@@ -837,8 +831,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
     }
 
     for (const gid of touchedGangIds) {
-      await recomputeDailyAttendanceForGang(server.id, gid, todayStr);
-      await enqueueGangRosterBoard(gid, { updateInPlace: true }).catch(() => {});
+      await recomputeAttendanceForTouchedDates(server.id, gid, [todayStr]);
     }
 
     await prisma.bridgeInstance.updateMany({
@@ -965,7 +958,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
     }
 
     for (const pair of touchedPairs.values()) {
-      await recomputeDailyAttendanceForGang(server.id, pair.gangId, pair.date);
+      await recomputeAttendanceForTouchedDates(server.id, pair.gangId, [pair.date]);
     }
 
     const appliedVersion = prevInst?.appliedConfigVersion ?? 0;
@@ -1285,9 +1278,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
         touchedDates = await syncSessionDailySegments(tx, updated);
       });
 
-      for (const d of touchedDates) {
-        await recomputeDailyAttendanceForGang(server.id, sess.gangId, d);
-      }
+      await recomputeAttendanceForTouchedDates(server.id, sess.gangId, touchedDates);
       recoveredClosed += 1;
     }
 

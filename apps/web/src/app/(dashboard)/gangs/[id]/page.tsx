@@ -4,10 +4,14 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, PaperPlaneTilt } from '@phosphor-icons/react';
+import { ArrowLeft, LockKey, PaperPlaneTilt } from '@phosphor-icons/react';
 import { formatDuration, formatWibDateTime, PERMISSIONS } from '@gas/shared';
 import { apiFetch, ApiClientError } from '@/lib/api';
 import { useAuth } from '@/components/providers';
+import {
+  PlaytimeResetModal,
+  type PlaytimeResetResult,
+} from '@/components/playtime/playtime-reset-modal';
 import {
   Button,
   EmptyState,
@@ -63,6 +67,7 @@ interface GangMemberRow {
   joinedAt: string;
   todayPlaytimeSec: number;
   weeklyPlaytimeSec: number;
+  monthlyPlaytimeSec?: number;
   totalPlaytimeSec: number;
 }
 
@@ -92,13 +97,14 @@ export default function GangDetailPage() {
   const [ruleForm, setRuleForm] = useState({
     minDailyMinutes: 30,
     weeklyTargetMinutes: 600,
-    monthlyTargetMinutes: 2400,
+    monthlyTargetMinutes: 72000,
     requiredDaysPerWeek: 5,
     inactivityWarningDays: 3,
     inactivityInactiveDays: 7,
     inactivityCriticalDays: 14,
   });
   const [savedNotice, setSavedNotice] = useState(false);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
 
   useEffect(() => {
     if (detailQuery.data) {
@@ -189,9 +195,15 @@ export default function GangDetailPage() {
         description={g ? `Internal Key: ${g.gangKey} · ${g.onlineCount} online dari ${g.memberCount} pemegang kunci gang.` : undefined}
         actions={
           g && (
-            <StatusBadge tone={g.monitoringEnabled ? 'present' : 'warning'}>
-              {g.monitoringEnabled ? 'Monitoring Aktif' : 'Monitoring Nonaktif'}
-            </StatusBadge>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setResetModalOpen(true)}>
+                <LockKey size={14} />
+                Reset Playtime Gang
+              </Button>
+              <StatusBadge tone={g.monitoringEnabled ? 'present' : 'warning'}>
+                {g.monitoringEnabled ? 'Monitoring Aktif' : 'Monitoring Nonaktif'}
+              </StatusBadge>
+            </div>
           )
         }
       />
@@ -217,9 +229,12 @@ export default function GangDetailPage() {
             </div>
           </div>
           <div className="p-4">
-            <div className="text-xs text-[var(--text-secondary)]">Target Mingguan / Min Hadir</div>
+            <div className="text-xs text-[var(--text-secondary)]">Target Bulanan / Min Hadir</div>
             <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
-              {Math.round(g.effectiveRule.weeklyTargetMinutes / 60)}j / {g.effectiveRule.minDailyMinutes}m
+              {Math.round(g.effectiveRule.monthlyTargetMinutes / 60).toLocaleString('id-ID')}j / {g.effectiveRule.minDailyMinutes}m
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+              Absensi 19:00 – 02:00 WIB
             </div>
           </div>
         </Panel>
@@ -248,7 +263,8 @@ export default function GangDetailPage() {
                     <th className="px-4 py-2.5">Status</th>
                     <th className="px-4 py-2.5">Hari Ini</th>
                     <th className="px-4 py-2.5">Minggu Ini</th>
-                    <th className="px-4 py-2.5">Total</th>
+                    <th className="px-4 py-2.5">Bulan Ini</th>
+                    <th className="px-4 py-2.5">All Time</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -272,6 +288,9 @@ export default function GangDetailPage() {
                       <td className="px-4 py-2.5 font-mono text-xs tabular-nums">
                         {formatDuration(m.weeklyPlaytimeSec)}
                       </td>
+                      <td className="px-4 py-2.5 font-mono text-xs tabular-nums">
+                        {formatDuration(m.monthlyPlaytimeSec ?? 0)}
+                      </td>
                       <td className="px-4 py-2.5 font-mono text-xs font-medium tabular-nums">
                         {formatDuration(m.totalPlaytimeSec)}
                       </td>
@@ -288,7 +307,7 @@ export default function GangDetailPage() {
           <Panel className="p-4">
             <h2 className="text-sm font-semibold">Room Chat Discord Gang Ini</h2>
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              Bot mengirim satu pesan daftar semua nama + playtime khusus ke channel ini dan memperbaruinya di tempat (tanpa spam login/logout).
+              Bot memperbarui satu board nama & playtime di channel ini secara otomatis setiap 3 jam (00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00, 21:00 WIB).
             </p>
             <form
               className="mt-4 space-y-3"
@@ -379,8 +398,9 @@ export default function GangDetailPage() {
                 disabled={!canWrite}
               />
               <Input
-                label="Target Bulanan (Menit)"
+                label="Target Bulanan Gang (Menit)"
                 type="number"
+                helper={`= ${(Math.round((ruleForm.monthlyTargetMinutes / 60) * 10) / 10).toLocaleString('id-ID')} jam / bulan (default 1.200 jam)`}
                 value={ruleForm.monthlyTargetMinutes}
                 onChange={(e) => setRuleForm({ ...ruleForm, monthlyTargetMinutes: Number(e.target.value) })}
                 disabled={!canWrite}
@@ -455,6 +475,23 @@ export default function GangDetailPage() {
           </div>
         )}
       </Panel>
+      {g && (
+        <PlaytimeResetModal
+          open={resetModalOpen}
+          onClose={() => setResetModalOpen(false)}
+          gangs={[{ id: g.id, gangKey: g.gangKey, label: g.label }]}
+          defaultScopeValue={g.id}
+          scopeMode="gangId"
+          onSuccess={(res: PlaytimeResetResult) => {
+            setDiscordNotice({
+              tone: 'ok',
+              text: `Playtime ${res.periodLabel} untuk ${res.gangLabel} berhasil direset pada ${formatWibDateTime(res.resetAt)}.`,
+            });
+            void membersQuery.refetch();
+            void detailQuery.refetch();
+          }}
+        />
+      )}
     </div>
   );
 }
