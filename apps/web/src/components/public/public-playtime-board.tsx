@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { CheckCircle, SquaresFour, Sun } from '@phosphor-icons/react';
+import { Check, CheckCircle, SquaresFour, Sun, X } from '@phosphor-icons/react';
 import { formatDuration, formatWibDateTime, WIB_OFFSET_MS } from '@gas/shared';
 import { apiFetch, buildQueryString } from '@/lib/api';
 import { useAuth, useTheme } from '@/components/providers';
@@ -117,6 +117,8 @@ export function PublicPlaytimeBoard() {
   const { theme, toggleTheme } = useTheme();
 
   const [selectedGangKey, setSelectedGangKey] = useState('');
+  const [gangDropdownOpen, setGangDropdownOpen] = useState(false);
+  const [gangSearch, setGangSearch] = useState('');
   const [search, setSearch] = useState('');
   const [onlineFilter, setOnlineFilter] = useState('');
   const [sortBy, setSortBy] = useState<SortOption>('total');
@@ -124,12 +126,41 @@ export function PublicPlaytimeBoard() {
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [clockWib, setClockWib] = useState<string>('--:-- WIB');
 
+  const gangDropdownRef = useRef<HTMLDivElement>(null);
+  const gangSearchInputRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
     const tick = () => setClockWib(formatWibClock(new Date()));
     tick();
     const timer = window.setInterval(tick, 15_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!gangDropdownOpen) {
+      setGangSearch('');
+      return;
+    }
+    if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+      window.setTimeout(() => gangSearchInputRef.current?.focus(), 0);
+    }
+    const handlePointerDown = (e: MouseEvent) => {
+      if (gangDropdownRef.current && !gangDropdownRef.current.contains(e.target as Node)) {
+        setGangDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setGangDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [gangDropdownOpen]);
 
   const query = useQuery({
     queryKey: ['public', 'playtime', { selectedGangKey, onlineFilter, sortBy }],
@@ -149,7 +180,7 @@ export function PublicPlaytimeBoard() {
 
   const data = query.data;
 
-  // Sort gang pills so active / populated gangs surface first (matching Figma rail order)
+  // Sort gang list so active / populated gangs surface first
   const orderedGangs = useMemo(() => {
     const list = [...(data?.gangs ?? [])];
     list.sort((a, b) => {
@@ -159,6 +190,19 @@ export function PublicPlaytimeBoard() {
     });
     return list;
   }, [data?.gangs]);
+
+  const filteredDropdownGangs = useMemo(() => {
+    const term = gangSearch.trim().toLowerCase();
+    if (!term) return orderedGangs;
+    return orderedGangs.filter(
+      (g) => g.label.toLowerCase().includes(term) || g.gangKey.toLowerCase().includes(term)
+    );
+  }, [orderedGangs, gangSearch]);
+
+  const onlineGangCount = useMemo(
+    () => orderedGangs.filter((g) => g.onlineCount > 0).length,
+    [orderedGangs]
+  );
 
   const visiblePlayers = useMemo(() => {
     const list = data?.players ?? [];
@@ -716,7 +760,7 @@ export function PublicPlaytimeBoard() {
           </div>
         </section>
 
-        {/* Section 02: Pilih Gang */}
+        {/* Section 02: Pilih Gang (Searchable Dropdown) */}
         <section className="flex flex-col gap-[10px]">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-[8px]">
@@ -728,102 +772,266 @@ export function PublicPlaytimeBoard() {
               </h2>
             </div>
 
-            <span className="hidden text-[10px] font-semibold tracking-[0.5px] text-[var(--bs-text-secondary)] lg:inline">
-              ONLINE / TOTAL
-            </span>
-            <span className="inline text-[10px] font-semibold tracking-[0.5px] text-[var(--bs-text-secondary)] lg:hidden">
-              GESER UNTUK MELIHAT →
+            <span className="font-badside-mono text-[10px] font-semibold tracking-[0.5px] text-[var(--bs-text-secondary)] uppercase tabular-nums">
+              {orderedGangs.length} GANG · {onlineGangCount} AKTIF ONLINE
             </span>
           </div>
 
           {query.isLoading ? (
-            <div className="flex gap-[7px] overflow-hidden">
-              {Array.from({ length: 8 }).map((_, i) => (
-                <div
-                  key={i}
-                  className="h-[35px] w-28 shrink-0 animate-pulse rounded-[8px] border border-[var(--bs-chip-border)] bg-[var(--bs-chip-bg)]"
-                />
-              ))}
-            </div>
+            <div className="h-[44px] w-full max-w-[440px] animate-pulse rounded-[10px] border border-[var(--bs-chip-border)] bg-[var(--bs-chip-bg)]" />
           ) : (
-            <div className="flex items-center gap-[7px] overflow-x-auto pb-1.5 lg:flex-wrap lg:overflow-visible lg:pb-0">
-              {/* Semua Gang Chip */}
-              <button
-                type="button"
-                onClick={() => setSelectedGangKey('')}
-                className={`inline-flex h-[35px] shrink-0 items-center gap-[7px] rounded-[8px] border px-[9px] py-[7px] text-[11px] whitespace-nowrap transition-[background-color,border-color,transform] duration-150 active:scale-[0.98] cursor-pointer ${
-                  selectedGangKey === ''
-                    ? 'border-[var(--bs-chip-active-border)] bg-[var(--bs-chip-active-bg)] font-bold text-[#f5f5f7]'
-                    : 'border-[var(--bs-chip-border)] bg-[var(--bs-chip-bg)] font-semibold text-[var(--bs-text-primary)] hover:bg-[var(--bs-chip-hover)]'
-                }`}
-              >
-                <img
-                  src="/figma/badside/icon-allgangs.svg"
-                  alt=""
-                  width={13}
-                  height={13}
-                  className={`size-[13px] shrink-0 ${
-                    selectedGangKey === '' ? '' : monoIconClass
-                  }`}
-                />
-                <span>Semua Gang</span>
-                <span
-                  className={`font-badside-mono inline-flex items-center rounded-[4px] px-[5px] py-[3px] text-[10px] font-medium leading-none tabular-nums ${
-                    selectedGangKey === ''
-                      ? 'bg-[var(--bs-chip-active-count-bg)] text-[var(--bs-chip-active-count-text)]'
-                      : 'bg-[var(--bs-chip-count-bg)] text-[var(--bs-chip-count-text)]'
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div ref={gangDropdownRef} className="relative w-full sm:max-w-[440px]">
+                <button
+                  type="button"
+                  onClick={() => setGangDropdownOpen((v) => !v)}
+                  aria-haspopup="listbox"
+                  aria-expanded={gangDropdownOpen}
+                  aria-label="Pilih gang yang ingin dipantau"
+                  className={`flex h-[44px] w-full items-center justify-between gap-3 rounded-[10px] border px-3.5 text-left transition-[background-color,border-color] duration-150 cursor-pointer ${
+                    gangDropdownOpen || activeGang
+                      ? 'border-[var(--bs-chip-active-border)] bg-[var(--bs-chip-bg)]'
+                      : 'border-[var(--bs-chip-border)] bg-[var(--bs-chip-bg)] hover:bg-[var(--bs-chip-hover)]'
                   }`}
                 >
-                  {data?.summary.totalMembers ?? 0}
-                </span>
-              </button>
-
-              {/* Individual Gang Chips */}
-              {orderedGangs.map((g) => {
-                const selected = selectedGangKey === g.gangKey;
-                return (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() => setSelectedGangKey(selected ? '' : g.gangKey)}
-                    className={`inline-flex h-[35px] shrink-0 items-center gap-[7px] rounded-[8px] border px-[9px] py-[7px] text-[11px] whitespace-nowrap transition-[background-color,border-color,transform] duration-150 active:scale-[0.98] cursor-pointer ${
-                      selected
-                        ? 'border-[var(--bs-chip-active-border)] bg-[var(--bs-chip-active-bg)] font-bold text-[#f5f5f7]'
-                        : 'border-[var(--bs-chip-border)] bg-[var(--bs-chip-bg)] font-semibold text-[var(--bs-text-primary)] hover:bg-[var(--bs-chip-hover)]'
-                    }`}
-                  >
-                    <span
-                      className="size-[7px] shrink-0 rounded-[3px]"
-                      style={{
-                        backgroundColor: selected ? '#ff6979' : g.colorHex || '#ff6979',
-                      }}
-                    />
-                    <span>{g.label}</span>
-                    <span
-                      className={`font-badside-mono inline-flex items-center rounded-[4px] px-[5px] py-[3px] text-[10px] leading-none tabular-nums ${
-                        selected
-                          ? 'bg-[var(--bs-chip-active-count-bg)] text-[var(--bs-chip-active-count-text)]'
-                          : 'bg-[var(--bs-chip-count-bg)] text-[var(--bs-chip-count-text)]'
-                      }`}
-                    >
-                      {g.onlineCount > 0 ? (
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {activeGang ? (
+                      <span
+                        className="size-[9px] shrink-0 rounded-[3px]"
+                        style={{ backgroundColor: activeGang.colorHex || '#ff6979' }}
+                      />
+                    ) : (
+                      <img
+                        src="/figma/badside/icon-allgangs.svg"
+                        alt=""
+                        width={13}
+                        height={13}
+                        className={`size-[13px] shrink-0 ${monoIconClass}`}
+                      />
+                    )}
+                    <span className="truncate text-[13px] font-bold text-[var(--bs-text-primary)]">
+                      {activeGang ? activeGang.label : 'Semua Gang'}
+                    </span>
+                    <span className="font-badside-mono inline-flex shrink-0 items-center rounded-[4px] bg-[var(--bs-chip-count-bg)] px-[6px] py-[3px] text-[10.5px] leading-none text-[var(--bs-chip-count-text)] tabular-nums">
+                      {activeGang ? (
+                        activeGang.onlineCount > 0 ? (
+                          <>
+                            <span className="font-semibold text-[var(--bs-emerald)]">
+                              {activeGang.onlineCount}
+                            </span>
+                            <span className="font-medium">/{activeGang.memberCount}</span>
+                          </>
+                        ) : (
+                          <span className="font-medium">{activeGang.memberCount} anggota</span>
+                        )
+                      ) : (data?.summary.onlineMembers ?? 0) > 0 ? (
                         <>
-                          <span
-                            className={`font-semibold ${
-                              selected ? 'text-[#57e3b8]' : 'text-[var(--bs-emerald)]'
-                            }`}
-                          >
-                            {g.onlineCount}
+                          <span className="font-semibold text-[var(--bs-emerald)]">
+                            {data?.summary.onlineMembers ?? 0}
                           </span>
-                          <span className="font-medium">/{g.memberCount}</span>
+                          <span className="font-medium">/{data?.summary.totalMembers ?? 0}</span>
                         </>
                       ) : (
-                        <span className="font-medium">{g.memberCount}</span>
+                        <span className="font-medium">
+                          {data?.summary.totalMembers ?? 0} anggota
+                        </span>
                       )}
                     </span>
-                  </button>
-                );
-              })}
+                  </div>
+
+                  <img
+                    src="/figma/badside/icon-chevron.svg"
+                    alt=""
+                    width={13}
+                    height={13}
+                    className={`size-[13px] shrink-0 transition-transform duration-150 ${monoIconClass} ${
+                      gangDropdownOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {gangDropdownOpen && (
+                  <div
+                    role="listbox"
+                    aria-label="Daftar gang"
+                    className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 overflow-hidden rounded-[12px] border border-[var(--bs-panel-border)] bg-[var(--bs-panel-bg)] shadow-[0_18px_40px_rgba(0,0,0,0.5)]"
+                  >
+                    {/* Quick Search inside Dropdown */}
+                    <div className="border-b border-[var(--bs-row-border)] bg-[var(--bs-toolbar-bg)] p-2">
+                      <div className="relative">
+                        <img
+                          src="/figma/badside/icon-search.svg"
+                          alt=""
+                          width={15}
+                          height={15}
+                          className={`pointer-events-none absolute left-2.5 top-1/2 size-[15px] -translate-y-1/2 ${monoIconClass}`}
+                        />
+                        <input
+                          ref={gangSearchInputRef}
+                          type="text"
+                          value={gangSearch}
+                          onChange={(e) => setGangSearch(e.target.value)}
+                          placeholder="Cari nama gang..."
+                          className="h-[34px] w-full rounded-[7px] border border-[var(--bs-panel-border)] bg-[var(--bs-input-bg)] pl-[32px] pr-8 text-[12px] font-medium text-[var(--bs-text-primary)] placeholder:text-[var(--bs-text-muted)] focus:border-[#f55365] focus:outline-none"
+                        />
+                        {gangSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setGangSearch('')}
+                            aria-label="Hapus pencarian gang"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--bs-text-muted)] hover:text-[var(--bs-text-primary)] cursor-pointer"
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Options List */}
+                    <div className="max-h-[300px] overflow-y-auto p-1.5">
+                      {(!gangSearch.trim() ||
+                        'semua gang'.includes(gangSearch.trim().toLowerCase())) && (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={selectedGangKey === ''}
+                          onClick={() => {
+                            setSelectedGangKey('');
+                            setGangDropdownOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12px] transition-colors cursor-pointer ${
+                            selectedGangKey === ''
+                              ? 'bg-[var(--bs-chip-active-bg)] font-bold text-[#f5f5f7]'
+                              : 'font-semibold text-[var(--bs-text-primary)] hover:bg-[var(--bs-row-hover)]'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <img
+                              src="/figma/badside/icon-allgangs.svg"
+                              alt=""
+                              width={13}
+                              height={13}
+                              className={`size-[13px] shrink-0 ${
+                                selectedGangKey === '' ? '' : monoIconClass
+                              }`}
+                            />
+                            <span className="truncate">Semua Gang</span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span
+                              className={`font-badside-mono inline-flex items-center rounded-[4px] px-[5px] py-[3px] text-[10px] leading-none tabular-nums ${
+                                selectedGangKey === ''
+                                  ? 'bg-[var(--bs-chip-active-count-bg)] text-[var(--bs-chip-active-count-text)]'
+                                  : 'bg-[var(--bs-chip-count-bg)] text-[var(--bs-chip-count-text)]'
+                              }`}
+                            >
+                              {(data?.summary.onlineMembers ?? 0) > 0 ? (
+                                <>
+                                  <span
+                                    className={`font-semibold ${
+                                      selectedGangKey === ''
+                                        ? 'text-[#57e3b8]'
+                                        : 'text-[var(--bs-emerald)]'
+                                    }`}
+                                  >
+                                    {data?.summary.onlineMembers ?? 0}
+                                  </span>
+                                  <span className="font-medium">
+                                    /{data?.summary.totalMembers ?? 0}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="font-medium">
+                                  {data?.summary.totalMembers ?? 0}
+                                </span>
+                              )}
+                            </span>
+                            {selectedGangKey === '' && <Check size={14} weight="bold" />}
+                          </div>
+                        </button>
+                      )}
+
+                      {filteredDropdownGangs.length === 0 ? (
+                        <div className="px-3 py-5 text-center text-xs text-[var(--bs-text-secondary)]">
+                          Gang &ldquo;{gangSearch}&rdquo; tidak ditemukan.
+                        </div>
+                      ) : (
+                        filteredDropdownGangs.map((g) => {
+                          const selected = selectedGangKey === g.gangKey;
+                          return (
+                            <button
+                              key={g.id}
+                              type="button"
+                              role="option"
+                              aria-selected={selected}
+                              onClick={() => {
+                                setSelectedGangKey(g.gangKey);
+                                setGangDropdownOpen(false);
+                              }}
+                              className={`mt-0.5 flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12px] transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-[var(--bs-chip-active-bg)] font-bold text-[#f5f5f7]'
+                                  : 'font-semibold text-[var(--bs-text-primary)] hover:bg-[var(--bs-row-hover)]'
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <span
+                                  className="size-[8px] shrink-0 rounded-[3px]"
+                                  style={{
+                                    backgroundColor: selected
+                                      ? '#ff6979'
+                                      : g.colorHex || '#ff6979',
+                                  }}
+                                />
+                                <span className="truncate">{g.label}</span>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <span
+                                  className={`font-badside-mono inline-flex items-center rounded-[4px] px-[5px] py-[3px] text-[10px] leading-none tabular-nums ${
+                                    selected
+                                      ? 'bg-[var(--bs-chip-active-count-bg)] text-[var(--bs-chip-active-count-text)]'
+                                      : 'bg-[var(--bs-chip-count-bg)] text-[var(--bs-chip-count-text)]'
+                                  }`}
+                                >
+                                  {g.onlineCount > 0 ? (
+                                    <>
+                                      <span
+                                        className={`font-semibold ${
+                                          selected
+                                            ? 'text-[#57e3b8]'
+                                            : 'text-[var(--bs-emerald)]'
+                                        }`}
+                                      >
+                                        {g.onlineCount}
+                                      </span>
+                                      <span className="font-medium">/{g.memberCount}</span>
+                                    </>
+                                  ) : (
+                                    <span className="font-medium">{g.memberCount}</span>
+                                  )}
+                                </span>
+                                {selected && <Check size={14} weight="bold" />}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Reset Filter when a specific gang is active */}
+              {activeGang && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedGangKey('')}
+                  className="inline-flex h-[36px] shrink-0 items-center justify-center gap-1.5 self-start rounded-[8px] border border-[var(--bs-btn-border)] bg-[var(--bs-btn-bg)] px-3 text-[11.5px] font-semibold text-[var(--bs-text-secondary)] transition-colors hover:bg-[var(--bs-btn-hover)] hover:text-[var(--bs-text-primary)] sm:self-auto cursor-pointer"
+                >
+                  <X size={13} />
+                  <span>Tampilkan Semua Gang</span>
+                </button>
+              )}
             </div>
           )}
         </section>
