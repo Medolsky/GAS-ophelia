@@ -1,0 +1,23 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="430" height="166" viewBox="0 0 430 166" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g clip-path="url(#clip0_telemetry)">
+<path d="M430 0H0V166H430V0Z" fill="url(#pattern_telemetry)"/>
+<g>
+<path opacity="0.16" d="M16 165L127 79H188L232 40H396L430 12M70 166L145 106H192L254 48H400L430 24M320 0L226 74L242 89H349L430 27M366 166L430 111" stroke="#ED5264"/>
+<path opacity="0.28" d="M98 2H198L214 15H356M285 145H364L430 92M377 8V26H400M110 140H148M129 121V159" stroke="#ED5264"/>
+<path opacity="0.34" d="M236 83H249M243 76V90M384 113H397M391 106V120" stroke="#ED5264"/>
+</g>
+</g>
+<defs>
+<clipPath id="clip0_telemetry">
+<rect width="430" height="166" fill="white"/>
+</clipPath>
+<pattern id="pattern_telemetry" patternUnits="userSpaceOnUse" patternTransform="matrix(23 0 0 23 0 0)" preserveAspectRatio="none" viewBox="0 0 23 23" width="1" height="1">
+<g clip-path="url(#clip1_telemetry)">
+<path d="M23 0H0V23" fill="none" stroke="#EF5162" stroke-opacity="0.09"/>
+</g>
+</pattern>
+<clipPath id="clip1_telemetry">
+<rect width="23" height="23" fill="white"/>
+</clipPath>
+</defs>
+</svg>

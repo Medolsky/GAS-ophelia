@@ -250,15 +250,17 @@ export function PublicPlaytimeBoard() {
             <div className="flex min-w-0 items-center gap-[13px]">
               <Link
                 href="/"
-                className="flex h-[36px] w-[124px] shrink-0 items-center justify-center rounded-[6px] bg-[#e6e8ee] px-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] transition-opacity hover:opacity-95"
+                className="flex shrink-0 items-center transition-opacity hover:opacity-90"
                 aria-label="Ophelia Roleplay Beranda"
               >
                 <img
                   src="/brand/ophelia-logo.png"
                   alt="Ophelia Roleplay"
-                  className="h-[28px] w-auto max-w-full object-contain"
+                  className="h-[30px] w-auto object-contain drop-shadow-[0_2px_8px_rgba(0,0,0,0.45)] sm:h-[36px]"
                 />
               </Link>
+
+              <div className="hidden h-[28px] w-px shrink-0 bg-[var(--bs-nav-border)] sm:block" />
 
               <div className="flex min-w-0 flex-col gap-[4px]">
                 <span className="truncate text-[11px] font-bold leading-none tracking-[1.1px] text-[var(--bs-text-primary)]">
@@ -421,15 +423,26 @@ export function PublicPlaytimeBoard() {
         {/* Gang Overview Hero Banner */}
         <section className="relative overflow-hidden rounded-[16px] border border-[var(--bs-hero-border)] bg-gradient-to-r from-[var(--bs-hero-from)] via-[var(--bs-hero-via)] via-[47%] to-[var(--bs-hero-to)] px-5 py-5 md:px-[26px] md:py-[22px]">
           <img
-            src="/figma/badside/insignia-grid.svg"
+            src="/figma/badside/telemetry-grid.svg"
             alt=""
             width={430}
             height={166}
             aria-hidden="true"
-            className="pointer-events-none absolute right-0 top-0 h-[166px] w-[430px] max-w-none select-none opacity-75 sm:opacity-100"
+            className="pointer-events-none absolute right-0 top-0 h-[166px] w-[430px] max-w-none select-none opacity-80 sm:opacity-100"
           />
 
-          <div className="relative z-10 flex flex-col gap-[13px]">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-4 top-4 flex items-center justify-center sm:right-9 sm:top-1/2 sm:-translate-y-1/2 lg:right-14"
+          >
+            <img
+              src="/brand/ophelia-mark.png"
+              alt=""
+              className="h-auto w-[74px] select-none object-contain opacity-90 drop-shadow-[0_6px_22px_rgba(220,38,56,0.38)] sm:w-[116px] lg:w-[144px]"
+            />
+          </div>
+
+          <div className="relative z-10 flex flex-col gap-[13px] pr-[88px] sm:pr-[150px] lg:pr-[200px]">
             <div className="flex flex-col gap-[4px]">
               <div className="flex items-center gap-[7px]">
                 <span

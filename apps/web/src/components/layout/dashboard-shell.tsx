@@ -97,9 +97,14 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     return (
       <div className="flex min-h-[100dvh] flex-col items-center justify-center gap-4 bg-[var(--bg-canvas)] text-sm text-[var(--text-secondary)]">
         <img
+          src="/brand/ophelia-mark.png"
+          alt="Ophelia Roleplay Emblem"
+          className="h-14 w-auto object-contain drop-shadow-[0_4px_16px_rgba(220,38,56,0.35)]"
+        />
+        <img
           src="/brand/ophelia-logo.png"
           alt="Ophelia Roleplay"
-          className="h-11 w-auto object-contain drop-shadow-[0_1px_3px_rgba(0,0,0,0.45)]"
+          className="h-8 w-auto object-contain drop-shadow-[0_1px_3px_rgba(0,0,0,0.45)]"
         />
         <span>Memuat sesi Ophelia Roleplay GAS...</span>
       </div>

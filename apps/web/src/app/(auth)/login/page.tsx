@@ -47,13 +47,19 @@ export default function LoginPage() {
 
   return (
     <div className="grid min-h-[100dvh] grid-cols-1 bg-[var(--bg-canvas)] lg:grid-cols-12">
-      {/* Left Ophelia Brand Column — Clean White/Light surface with crisp Matte-Black Emblem Plaque & Red Accent */}
-      <div className="flex flex-col justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 lg:col-span-5 lg:border-b-0 lg:border-r lg:p-12">
-        <div>
+      {/* Left Ophelia Brand Column */}
+      <div className="relative flex flex-col justify-between overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 lg:col-span-5 lg:border-b-0 lg:border-r lg:p-12">
+        <img
+          src="/brand/ophelia-mark.png"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-10 -right-10 h-auto w-64 select-none object-contain opacity-[0.07]"
+        />
+        <div className="relative z-10">
           <img
             src="/brand/ophelia-logo.png"
             alt="Ophelia Roleplay"
-            className="h-12 w-auto object-contain drop-shadow-[0_1px_3px_rgba(0,0,0,0.45)] md:h-14"
+            className="h-12 w-auto object-contain drop-shadow-[0_2px_8px_rgba(0,0,0,0.45)] md:h-14"
           />
           <div className="mt-4 h-0.5 w-16 bg-[var(--accent-primary)]" />
         </div>
@@ -78,9 +84,16 @@ export default function LoginPage() {
           </div>
         </div>
 
-        <p className="font-mono text-xs text-[var(--text-secondary)]">
-          OPHELIA ROLEPLAY · GAS Platform v1.0
-        </p>
+        <div className="relative z-10 flex items-center gap-2.5">
+          <img
+            src="/brand/ophelia-mark.png"
+            alt="Ophelia Emblem"
+            className="h-5 w-auto object-contain"
+          />
+          <p className="font-mono text-xs text-[var(--text-secondary)]">
+            OPHELIA ROLEPLAY · GAS Platform v1.0
+          </p>
+        </div>
       </div>
 
       {/* Right Login Form Column */}
