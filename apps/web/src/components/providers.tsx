@@ -35,7 +35,8 @@ interface AuthContextValue {
   user: CurrentUser | null;
   isLoading: boolean;
   hasPermission: (code: string) => boolean;
-  refetchUser: () => void;
+  setUser: (user: CurrentUser | null) => void;
+  refetchUser: () => Promise<CurrentUser | null>;
   logout: () => Promise<void>;
 }
 
@@ -43,7 +44,8 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   isLoading: true,
   hasPermission: () => false,
-  refetchUser: () => {},
+  setUser: () => {},
+  refetchUser: async () => null,
   logout: async () => {},
 });
 
@@ -114,7 +116,13 @@ function AuthAndLiveProvider({ children }: { children: React.ReactNode }) {
         user,
         isLoading,
         hasPermission: (code) => Boolean(user?.permissions.includes(code)),
-        refetchUser: () => void refetch(),
+        setUser: (nextUser) => {
+          qc.setQueryData(['auth', 'me'], nextUser);
+        },
+        refetchUser: async () => {
+          const result = await refetch();
+          return result.data ?? null;
+        },
         logout,
       }}
     >

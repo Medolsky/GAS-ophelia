@@ -35,6 +35,7 @@ async function tryRefreshSession(): Promise<boolean> {
   refreshingPromise = fetch(`${API_BASE_URL}/auth/refresh`, {
     method: 'POST',
     credentials: 'include',
+    cache: 'no-store',
   })
     .then((res) => res.ok)
     .catch(() => false)
@@ -58,6 +59,7 @@ export async function apiFetch<T>(
     ...options,
     headers,
     credentials: 'include',
+    cache: 'no-store',
   });
 
   if (res.status === 401 && retryOn401 && !path.startsWith('/auth/')) {

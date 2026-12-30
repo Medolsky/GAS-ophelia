@@ -1,34 +1,41 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { LockKey, ShieldCheck } from '@phosphor-icons/react';
+import { Eye, EyeSlash, LockKey, ShieldCheck } from '@phosphor-icons/react';
 import { apiFetch, ApiClientError } from '@/lib/api';
-import { useAuth } from '@/components/providers';
+import { useAuth, type CurrentUser } from '@/components/providers';
 import { Button, Input } from '@/components/ui/primitives';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { refetchUser } = useAuth();
+  const { user, isLoading: authLoading, setUser, refetchUser } = useAuth();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [needs2fa, setNeeds2fa] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!authLoading && user) {
+      router.replace('/');
+    }
+  }, [authLoading, user, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ requires2fa: boolean }>('/auth/login', {
+      const res = await apiFetch<{ requires2fa: boolean; user?: CurrentUser | null }>('/auth/login', {
         method: 'POST',
         body: JSON.stringify({
-          identifier,
+          identifier: identifier.trim(),
           password,
-          ...(needs2fa ? { totpCode } : {}),
+          ...(needs2fa ? { totpCode: totpCode.trim() } : {}),
         }),
       });
       if (res.data.requires2fa) {
@@ -36,8 +43,22 @@ export default function LoginPage() {
         setSubmitting(false);
         return;
       }
-      refetchUser();
+      if (res.data.user) {
+        setUser({
+          ...res.data.user,
+          discordAccount: res.data.user.discordAccount ?? null,
+        });
+      }
+      const verified = await refetchUser();
+      if (!verified) {
+        setUser(null);
+        setError(
+          'Login diverifikasi oleh server, tetapi cookie sesi tidak tersimpan di browser. Pastikan browser mengizinkan cookie untuk situs ini lalu coba lagi.'
+        );
+        return;
+      }
       router.replace('/');
+      router.refresh();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Gagal terhubung ke server API.');
     } finally {
@@ -124,15 +145,34 @@ export default function LoginPage() {
               onChange={(e) => setIdentifier(e.target.value)}
               required
             />
-            <Input
-              label="Kata Sandi"
-              type="password"
-              autoComplete="current-password"
-              placeholder="Masukkan kata sandi"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor="login-password-input"
+                className="text-xs font-medium text-[var(--text-primary)]"
+              >
+                Kata Sandi
+              </label>
+              <div className="relative">
+                <input
+                  id="login-password-input"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  placeholder="Masukkan kata sandi"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  className="h-9 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pl-3 pr-10 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 focus:border-[var(--accent-primary)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  {showPassword ? <EyeSlash size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </div>
 
             {needs2fa && (
               <Input
