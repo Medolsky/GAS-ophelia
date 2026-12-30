@@ -1,38 +1,48 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul
-title GAS RDP - 1. Setup dan Build Backend & Bot
+title GAS RDP - 1. Setup dan Build Backend ^& Bot
 
 for %%I in ("%~dp0..") do set "ROOT_DIR=%%~fI"
 cd /d "%ROOT_DIR%"
+call "%~dp0_use-node.bat"
 
 echo ============================================================================
 echo   OPHELIA GAS - SETUP ^& BUILD WINDOWS RDP ^(MariaDB + HeidiSQL^)
-echo   Tanpa perlu install XAMPP, Laragon, PM2, Nginx, atau Cloudflared!
+echo   Zero-Install: Otomatis pakai Node.js Portable di folder rdp\runtime\
 echo ============================================================================
 echo   Folder Project: %ROOT_DIR%
 echo.
 
 where node >nul 2>&1
 if errorlevel 1 (
-  echo [ERROR] Node.js tidak ditemukan di PATH RDP.
-  echo         Jika tidak boleh install aplikasi, Anda bisa pakai Node.js Portable ^(.zip^)
-  echo         lalu masukkan folder node.exe ke PATH atau taruh di folder project.
-  pause
-  exit /b 1
+  echo [INFO] Node.js belum ada di RDP. Mengunduh Node.js v22 LTS Portable ^(.zip^)
+  echo        ke folder "%ROOT_DIR%\rdp\runtime" ^(tanpa install aplikasi Windows^)...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0_download-node.ps1" -RootDir "%ROOT_DIR%"
+  if errorlevel 1 goto :node_err
+  call "%~dp0_use-node.bat"
 )
+
+where node >nul 2>&1
+if errorlevel 1 goto :node_err
 for /f "delims=" %%v in ('node -v') do echo [OK] Node.js: %%v
+
+where pnpm >nul 2>&1
+if errorlevel 1 (
+  if exist "%ROOT_DIR%\rdp\runtime\npm.cmd" (
+    echo [INFO] Menyiapkan pnpm portable di rdp\runtime\...
+    call "%ROOT_DIR%\rdp\runtime\npm.cmd" install -g pnpm@10.34.9 --prefix "%ROOT_DIR%\rdp\runtime" --no-audit --no-fund
+    call "%~dp0_use-node.bat"
+  )
+)
 
 set "PNPM_CMD=pnpm"
 where pnpm >nul 2>&1
 if errorlevel 1 (
-  echo [INFO] pnpm belum di PATH, mencoba corepack bawaan Node.js...
-  call corepack enable >nul 2>&1
-  where pnpm >nul 2>&1
-  if errorlevel 1 (
-    set "PNPM_CMD=npx --yes pnpm@10.34.9"
-    echo [INFO] Menggunakan npx pnpm@10.34.9 ^(tanpa install aplikasi baru^).
-  )
+  set "PNPM_CMD=npx --yes pnpm@10.34.9"
+  echo [INFO] Menggunakan npx pnpm@10.34.9.
+) else (
+  for /f "delims=" %%v in ('pnpm -v') do echo [OK] pnpm: v%%v
 )
 
 if not exist "%ROOT_DIR%\.env" (
@@ -41,8 +51,8 @@ if not exist "%ROOT_DIR%\.env" (
   if exist "%ROOT_DIR%\rdp\.env.rdp.example" (
     copy "%ROOT_DIR%\rdp\.env.rdp.example" "%ROOT_DIR%\.env" >nul
     echo [INFO] Template disalin ke: %ROOT_DIR%\.env
-    echo        Edit .env dulu ^(DATABASE_URL MariaDB, WEB_PUBLIC_URL Vercel,
-    echo        DISCORD_BOT_TOKEN, PLAYTIME_RESET_PASSWORD^), lalu jalankan ulang script ini.
+    echo        Edit .env dulu ^(DATABASE_URL MariaDB, DISCORD_BOT_TOKEN,
+    echo        PLAYTIME_RESET_PASSWORD^), lalu jalankan ulang script ini.
   )
   pause
   exit /b 1
@@ -80,6 +90,11 @@ if errorlevel 1 goto :build_err
 
 echo.
 echo [4/5] Cek koneksi MariaDB ^(127.0.0.1:3306^) ^& sinkronisasi tabel...
+copy /Y "%ROOT_DIR%\.env" "%ROOT_DIR%\packages\db\.env" >nul 2>&1
+for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT_DIR%\.env") do (
+  if /i "%%A"=="DATABASE_URL" set "DATABASE_URL=%%~B"
+)
+
 powershell -NoProfile -Command "$c = New-Object System.Net.Sockets.TcpClient; try { $c.Connect('127.0.0.1', 3306); $c.Close(); exit 0 } catch { exit 1 }"
 if errorlevel 1 (
   echo [WARN] MariaDB di 127.0.0.1:3306 belum merespons!
@@ -90,10 +105,7 @@ if errorlevel 1 (
 
 call %PNPM_CMD% db:push
 if errorlevel 1 (
-  echo [WARN] db:push gagal. Pastikan database "gas_attendance" sudah dibuat di HeidiSQL
-  echo        ^(bisa langsung Load SQL: packages\db\sql\gas_mysql_heidisql.sql lalu tekan F9^)
-  echo        dan user/password MariaDB di .env ^(DATABASE_URL^) sudah benar.
-  goto :done_ok
+  echo [WARN] db:push gagal. Jika tabel sudah di-import lewat HeidiSQL, lanjutkan ke seed di bawah.
 )
 
 echo.
@@ -119,6 +131,13 @@ echo   - Cek status               : rdp\5-cek-status.bat
 echo ============================================================================
 pause
 exit /b 0
+
+:node_err
+echo [ERROR] Gagal mengunduh Node.js Portable otomatis.
+echo         Cek koneksi internet RDP, atau download manual zip Node v22 x64 dari nodejs.org
+echo         lalu ekstrak isinya ^(node.exe, npm.cmd, dll^) ke folder: %ROOT_DIR%\rdp\runtime
+pause
+exit /b 1
 
 :install_err
 echo [ERROR] Install dependencies gagal.

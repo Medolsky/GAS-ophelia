@@ -1,0 +1,27 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="430" height="166" viewBox="0 0 430 166" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="Crimson insignia and telemetry grid" clip-path="url(#clip0_0_49)">
+<path id="Vector" d="M430 0H0V166H430V0Z" fill="url(#pattern0_0_49)"/>
+<g id="Group">
+<path id="Vector_3" opacity="0.15" d="M16 165L127 79H188L232 40H396L430 12M70 166L145 106H192L254 48H400L430 24M320 0L226 74L242 89H349L430 27M366 166L430 111" stroke="#ED5264"/>
+<path id="Vector_4" opacity="0.27" d="M98 2H198L214 15H356M285 145H364L430 92M377 8V26H400M110 140H148M129 121V159" stroke="#ED5264"/>
+<path id="Vector_5" opacity="0.34" d="M314 19L357 35L361 70C359 105 342 125 314 140C286 125 269 105 267 70L271 35L314 19Z" stroke="#ED5264"/>
+<path id="Vector_6" opacity="0.62" d="M314 27L349 40L352 70C351 98 337 117 314 131C291 117 277 98 276 70L279 40L314 27Z" stroke-width="2" stroke="#ED5264"/>
+<path id="Vector_7" opacity="0.83" d="M328 58L320 52H305L295 60V86L305 94H320L328 88" stroke-width="5" stroke="#ED5264"/>
+<path id="Vector_8" opacity="0.32" d="M246 83H259M253 76V90M370 113H383M377 106V120" stroke="#ED5264"/>
+</g>
+</g>
+<defs>
+<clipPath id="clip0_0_49">
+<rect width="430" height="166" fill="white"/>
+</clipPath>
+<pattern id="pattern0_0_49" patternUnits="userSpaceOnUse" patternTransform="matrix(23 0 0 23 0 0)" preserveAspectRatio="none" viewBox="0 0 23 23" width="1" height="1">
+<g id="pattern0_0_49_inner">
+<g id="Frame" clip-path="url(#clip1_0_49)">
+<path id="Vector_2" d="M23 0H0V23" fill="none" stroke="#EF5162" stroke-opacity="0.09"/>
+</g>
+</g>
+</pattern><clipPath id="clip1_0_49">
+<rect width="23" height="23" fill="white"/>
+</clipPath>
+</defs>
+</svg>

@@ -136,15 +136,16 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       })
   );
 
-  const [theme, setTheme] = useState<'dark' | 'light'>('light');
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
 
   useEffect(() => {
-    const stored = window.localStorage.getItem('gas-theme-v2');
+    const stored = window.localStorage.getItem('gas-theme-v3');
     if (stored === 'light' || stored === 'dark') {
       setTheme(stored);
       document.documentElement.dataset.theme = stored;
     } else {
-      document.documentElement.dataset.theme = 'light';
+      setTheme('dark');
+      document.documentElement.dataset.theme = 'dark';
     }
   }, []);
 
@@ -152,7 +153,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     const next = theme === 'dark' ? 'light' : 'dark';
     setTheme(next);
     document.documentElement.dataset.theme = next;
-    window.localStorage.setItem('gas-theme-v2', next);
+    window.localStorage.setItem('gas-theme-v3', next);
   };
 
   return (

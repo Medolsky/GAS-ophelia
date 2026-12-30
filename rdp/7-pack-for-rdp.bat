@@ -40,7 +40,7 @@ robocopy "%ROOT_DIR%\apps\api" "%RDP_PKG%\apps\api" /E /XD node_modules dist exp
 robocopy "%ROOT_DIR%\apps\bot" "%RDP_PKG%\apps\bot" /E /XD node_modules dist >nul
 robocopy "%ROOT_DIR%\packages\shared" "%RDP_PKG%\packages\shared" /E /XD node_modules dist >nul
 robocopy "%ROOT_DIR%\packages\db" "%RDP_PKG%\packages\db" /E /XD node_modules dist >nul
-robocopy "%ROOT_DIR%\rdp" "%RDP_PKG%\rdp" /E /XD logs >nul
+robocopy "%ROOT_DIR%\rdp" "%RDP_PKG%\rdp" /E /XD logs runtime _node_tmp /XF node-portable.zip >nul
 
 echo [3/4] Menyalin fivem/gas_bridge ^& file SQL HeidiSQL...
 robocopy "%ROOT_DIR%\fivem\gas_bridge" "%FIVEM_PKG%\gas_bridge" /E /XF queue.json active_sessions.json >nul

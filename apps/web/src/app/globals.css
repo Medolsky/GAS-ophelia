@@ -3,41 +3,190 @@
 @theme inline {
   --font-sans: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --font-badside: var(--font-inter), system-ui, -apple-system, sans-serif;
+  --font-badside-mono: var(--font-ibm-plex-mono), ui-monospace, monospace;
 }
 
-/* Ophelia Roleplay Brand Palette: Brushed Steel Gray + Deep Black + Crimson Red */
+/* Ophelia Roleplay Brand Palette: Obsidian Tactical Dark (Default) + Steel Light */
 :root,
+:root[data-theme="dark"] {
+  --bg-canvas: #0d0f14;
+  --bg-surface: #151a23;
+  --bg-elevated: #1e2533;
+  --border-subtle: #2c3443;
+  --text-primary: #f5f5f7;
+  --text-secondary: #a3adbd;
+  --accent-primary: #d92638;
+  --accent-hover: #b81d2d;
+  --status-present: #23d6a0;
+  --status-warning: #d6ac65;
+  --status-critical: #f87171;
+  --status-exempt: #94a3b8;
+  color-scheme: dark;
+}
+
 :root[data-theme="light"] {
-  --bg-canvas: #d9d9df;
-  --bg-surface: #e7e7ec;
-  --bg-elevated: #d1d1d8;
-  --border-subtle: #c2c2cc;
-  --text-primary: #121216;
-  --text-secondary: #484852;
-  --accent-primary: #dc2626;
-  --accent-hover: #b91c1c;
+  --bg-canvas: #eef0f5;
+  --bg-surface: #ffffff;
+  --bg-elevated: #e3e7ef;
+  --border-subtle: #cfd6e2;
+  --text-primary: #11151d;
+  --text-secondary: #4e596c;
+  --accent-primary: #b81d2d;
+  --accent-hover: #991826;
   --status-present: #059669;
-  --status-warning: #d97706;
+  --status-warning: #b45309;
   --status-critical: #dc2626;
   --status-exempt: #52525b;
   color-scheme: light;
 }
 
-/* Balanced Medium-Dark Charcoal Gray (never pitch-black) */
-:root[data-theme="dark"] {
-  --bg-canvas: #232329;
-  --bg-surface: #2c2c34;
-  --bg-elevated: #363640;
-  --border-subtle: #454552;
-  --text-primary: #f4f4f6;
-  --text-secondary: #b8b8c4;
-  --accent-primary: #ef4444;
-  --accent-hover: #dc2626;
-  --status-present: #10b981;
-  --status-warning: #f59e0b;
-  --status-critical: #f87171;
-  --status-exempt: #a1a1aa;
-  color-scheme: dark;
+/* Scoped Public Badside Command Board Tokens (Exact Figma Spec) */
+.badside-board {
+  font-family: var(--font-badside);
+  --bs-canvas: #0d0f14;
+  --bs-nav-bg: #11151d;
+  --bs-nav-border: #242b37;
+  --bs-btn-bg: #191e28;
+  --bs-btn-border: #2a3341;
+  --bs-btn-hover: #212836;
+  --bs-admin-bg: #a81727;
+  --bs-admin-border: #e23c4d;
+  --bs-admin-hover: #bf1d2f;
+  --bs-hero-from: #321720;
+  --bs-hero-via: #201622;
+  --bs-hero-to: #111720;
+  --bs-hero-border: #542737;
+  --bs-card-from: #1b202a;
+  --bs-card-to: #151a23;
+  --bs-card-border: #2d3747;
+  --bs-target-from: #25232a;
+  --bs-target-to: #151a23;
+  --bs-target-border: #554535;
+  --bs-target-track: #454248;
+  --bs-target-fill: #d6ac65;
+  --bs-chip-bg: #171d27;
+  --bs-chip-border: #293443;
+  --bs-chip-hover: #1e2634;
+  --bs-chip-count-bg: #262f3d;
+  --bs-chip-count-text: #cdd4e0;
+  --bs-chip-active-bg: #992234;
+  --bs-chip-active-border: #f55365;
+  --bs-chip-active-count-bg: #70182a;
+  --bs-chip-active-count-text: #ffe4e8;
+  --bs-panel-bg: #151a23;
+  --bs-panel-border: #2c3443;
+  --bs-toolbar-bg: #171d27;
+  --bs-input-bg: #10141c;
+  --bs-select-bg: #222936;
+  --bs-select-border: #333e4f;
+  --bs-thead-bg: #212836;
+  --bs-thead-border: #323c4e;
+  --bs-thead-text: #b7c0d0;
+  --bs-row-top: #241e29;
+  --bs-row-even: #151a23;
+  --bs-row-odd: #181e28;
+  --bs-row-hover: #1e2634;
+  --bs-row-border: #293241;
+  --bs-avatar-top-bg: #462637;
+  --bs-avatar-top-border: #6b3547;
+  --bs-avatar-bg: #2d2436;
+  --bs-avatar-border: #40324c;
+  --bs-avatar-text: #f5a5b1;
+  --bs-text-primary: #f5f5f7;
+  --bs-text-secondary: #a3adbd;
+  --bs-text-muted: #a9b2c2;
+  --bs-badge-offline-bg: #262e3b;
+  --bs-badge-offline-text: #c4cbd7;
+  --bs-badge-offline-dot: #7c879b;
+  --bs-index-bg: #2b1821;
+  --bs-index-text: #ff8f9b;
+  --bs-count-pill-bg: #222936;
+  --bs-count-pill-text: #d2d8e5;
+  --bs-alltime-text: #ff9eaa;
+  --bs-alltime-zero: #c8b5bf;
+  --bs-sort-active: #ff99a4;
+  --bs-gang-text: #ffa2ad;
+  --bs-emerald: #23d6a0;
+  --bs-rose-accent: #ff8592;
+  --bs-violet-accent: #b5a3f2;
+  --bs-gold-accent: #d6ac65;
+  --bs-sky-accent: #87add8;
+}
+
+:root[data-theme="light"] .badside-board {
+  --bs-canvas: #eef1f6;
+  --bs-nav-bg: #ffffff;
+  --bs-nav-border: #d5dce7;
+  --bs-btn-bg: #f4f6fa;
+  --bs-btn-border: #cfd7e5;
+  --bs-btn-hover: #e7ecf4;
+  --bs-admin-bg: #a81727;
+  --bs-admin-border: #cf2437;
+  --bs-admin-hover: #8f1320;
+  --bs-hero-from: #321720;
+  --bs-hero-via: #201622;
+  --bs-hero-to: #111720;
+  --bs-hero-border: #542737;
+  --bs-card-from: #ffffff;
+  --bs-card-to: #f8fafd;
+  --bs-card-border: #d3dbe8;
+  --bs-target-from: #fffaf0;
+  --bs-target-to: #fdf6e7;
+  --bs-target-border: #d9bd85;
+  --bs-target-track: #e5dcc8;
+  --bs-target-fill: #b47c24;
+  --bs-chip-bg: #ffffff;
+  --bs-chip-border: #d3dbe8;
+  --bs-chip-hover: #f2f5fa;
+  --bs-chip-count-bg: #edf1f7;
+  --bs-chip-count-text: #3f4b5e;
+  --bs-chip-active-bg: #992234;
+  --bs-chip-active-border: #d9384a;
+  --bs-chip-active-count-bg: #70182a;
+  --bs-chip-active-count-text: #ffe4e8;
+  --bs-panel-bg: #ffffff;
+  --bs-panel-border: #d3dbe8;
+  --bs-toolbar-bg: #f7f9fc;
+  --bs-input-bg: #ffffff;
+  --bs-select-bg: #ffffff;
+  --bs-select-border: #cdd6e4;
+  --bs-thead-bg: #f0f3f8;
+  --bs-thead-border: #d3dbe8;
+  --bs-thead-text: #4c576b;
+  --bs-row-top: #fdf2f4;
+  --bs-row-even: #ffffff;
+  --bs-row-odd: #f8fafd;
+  --bs-row-hover: #f0f4fa;
+  --bs-row-border: #e2e8f2;
+  --bs-avatar-top-bg: #f8d8de;
+  --bs-avatar-top-border: #e39aa8;
+  --bs-avatar-bg: #f1e8ee;
+  --bs-avatar-border: #d8c7d3;
+  --bs-avatar-text: #992234;
+  --bs-text-primary: #11151d;
+  --bs-text-secondary: #515d71;
+  --bs-text-muted: #5c687c;
+  --bs-badge-offline-bg: #ebeff6;
+  --bs-badge-offline-text: #4a5568;
+  --bs-badge-offline-dot: #7d889b;
+  --bs-index-bg: #f8dde2;
+  --bs-index-text: #992234;
+  --bs-count-pill-bg: #e9eef6;
+  --bs-count-pill-text: #384357;
+  --bs-alltime-text: #b81d2d;
+  --bs-alltime-zero: #7a6b73;
+  --bs-sort-active: #b81d2d;
+  --bs-gang-text: #b81d2d;
+  --bs-emerald: #059669;
+  --bs-rose-accent: #c81e3a;
+  --bs-violet-accent: #6d4ec4;
+  --bs-gold-accent: #b07a22;
+  --bs-sky-accent: #2c67a8;
+}
+
+.font-badside-mono {
+  font-family: var(--font-badside-mono);
 }
 
 html,

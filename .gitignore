@@ -12,6 +12,9 @@ npm-debug.log*
 pnpm-debug.log*
 exports/
 rdp/logs/
+rdp/runtime/
+rdp/_node_tmp/
+rdp/node-portable.zip
 dist-deploy/
 fivem/gas_bridge/data/*.json
 .DS_Store

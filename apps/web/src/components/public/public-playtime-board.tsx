@@ -1,36 +1,17 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import {
-  ArrowsClockwise,
-  CheckCircle,
-  Clock,
-  LockKey,
-  MagnifyingGlass,
-  Moon,
-  SignIn,
-  SquaresFour,
-  Sun,
-  UsersThree,
-} from '@phosphor-icons/react';
-import { formatDuration, formatWibDateTime } from '@gas/shared';
+import { CheckCircle, SquaresFour, Sun } from '@phosphor-icons/react';
+import { formatDuration, formatWibDateTime, WIB_OFFSET_MS } from '@gas/shared';
 import { apiFetch, buildQueryString } from '@/lib/api';
 import { useAuth, useTheme } from '@/components/providers';
 import {
   PlaytimeResetModal,
   type PlaytimeResetResult,
 } from '@/components/playtime/playtime-reset-modal';
-import {
-  Button,
-  EmptyState,
-  ErrorState,
-  Panel,
-  Select,
-  StatusBadge,
-  TableSkeleton,
-} from '@/components/ui/primitives';
+import { ErrorState } from '@/components/ui/primitives';
 
 interface ActiveResetsSummary {
   weeklyResetAt: string | null;
@@ -105,9 +86,30 @@ interface PublicPlaytimeResponse {
   players: PublicPlayerRow[];
 }
 
+type SortOption = 'total' | 'month' | 'week' | 'today' | 'name';
+
 function fmtPlaytime(sec: number): string {
   if (!sec || sec <= 0) return '0m';
   return formatDuration(sec);
+}
+
+function formatWibClock(date: Date | string | null | undefined): string {
+  const d = date ? (typeof date === 'string' ? new Date(date) : date) : new Date();
+  if (Number.isNaN(d.getTime())) return '--:-- WIB';
+  const shifted = new Date(d.getTime() + WIB_OFFSET_MS);
+  const hh = String(shifted.getUTCHours()).padStart(2, '0');
+  const mm = String(shifted.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm} WIB`;
+}
+
+function getInitials(name: string): string {
+  const parts = name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return '??';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
 }
 
 export function PublicPlaytimeBoard() {
@@ -117,9 +119,17 @@ export function PublicPlaytimeBoard() {
   const [selectedGangKey, setSelectedGangKey] = useState('');
   const [search, setSearch] = useState('');
   const [onlineFilter, setOnlineFilter] = useState('');
-  const [sortBy, setSortBy] = useState<'total' | 'month' | 'week' | 'today' | 'name'>('total');
+  const [sortBy, setSortBy] = useState<SortOption>('total');
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [clockWib, setClockWib] = useState<string>('--:-- WIB');
+
+  useEffect(() => {
+    const tick = () => setClockWib(formatWibClock(new Date()));
+    tick();
+    const timer = window.setInterval(tick, 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const query = useQuery({
     queryKey: ['public', 'playtime', { selectedGangKey, onlineFilter, sortBy }],
@@ -139,7 +149,17 @@ export function PublicPlaytimeBoard() {
 
   const data = query.data;
 
-  // Instant client-side search filter so typing feels immediate with zero network lag
+  // Sort gang pills so active / populated gangs surface first (matching Figma rail order)
+  const orderedGangs = useMemo(() => {
+    const list = [...(data?.gangs ?? [])];
+    list.sort((a, b) => {
+      if (b.onlineCount !== a.onlineCount) return b.onlineCount - a.onlineCount;
+      if (b.memberCount !== a.memberCount) return b.memberCount - a.memberCount;
+      return a.label.localeCompare(b.label, 'id');
+    });
+    return list;
+  }, [data?.gangs]);
+
   const visiblePlayers = useMemo(() => {
     const list = data?.players ?? [];
     const term = search.trim().toLowerCase();
@@ -161,6 +181,29 @@ export function PublicPlaytimeBoard() {
     ? activeGang.activeResets ?? data?.resetInfo?.byGangKey?.[activeGang.gangKey]
     : data?.resetInfo?.global;
 
+  const targetHours =
+    activeGang?.monthlyTargetHours ?? data?.summary.monthlyTargetHoursPerGang ?? 1200;
+
+  const monthlyPctRaw = useMemo(() => {
+    if (!data) return 0;
+    if (activeGang) {
+      const targetSec = activeGang.monthlyTargetSec ?? targetHours * 3600;
+      if (targetSec > 0) return (activeGang.monthlyPlaytimeSec / targetSec) * 100;
+      return activeGang.monthlyProgressPct ?? 0;
+    }
+    const avgSec = data.summary.avgMonthlyPlaytimePerGangSec ?? 0;
+    const targetSec = targetHours * 3600;
+    return targetSec > 0 ? (avgSec / targetSec) * 100 : 0;
+  }, [activeGang, data, targetHours]);
+
+  const monthlyPctLabel = `${Number(monthlyPctRaw.toFixed(1))}%`;
+  const monthlyBarWidth =
+    monthlyPctRaw <= 0 ? 0 : Math.min(100, Math.max(1.5, monthlyPctRaw));
+
+  const totalScopeMembers = activeGang
+    ? activeGang.memberCount
+    : data?.summary.totalMembers ?? 0;
+
   const handleResetSuccess = (res: PlaytimeResetResult) => {
     setResetNotice(
       `Playtime ${res.periodLabel} untuk ${res.gangLabel} berhasil direset pada ${formatWibDateTime(res.resetAt)}.`
@@ -168,107 +211,282 @@ export function PublicPlaytimeBoard() {
     void query.refetch();
   };
 
+  // In light mode, darken light-stroked monochrome Figma icons so button icons retain crisp contrast
+  const monoIconClass = theme === 'light' ? 'brightness-0 opacity-75' : '';
+
+  const renderSortHeader = (label: string, key: SortOption) => {
+    const isActive = sortBy === key;
+    return (
+      <button
+        type="button"
+        onClick={() => setSortBy(key)}
+        className={`inline-flex items-center justify-end gap-[5px] font-bold transition-colors cursor-pointer ${
+          isActive
+            ? 'text-[var(--bs-sort-active)]'
+            : 'text-[var(--bs-thead-text)] hover:text-[var(--bs-text-primary)]'
+        }`}
+      >
+        <span>{label}</span>
+        {isActive && (
+          <img
+            src="/figma/badside/icon-sort-desc.svg"
+            alt=""
+            width={12}
+            height={12}
+            className="size-[12px] shrink-0"
+          />
+        )}
+      </button>
+    );
+  };
+
   return (
-    <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Clean Single-Line Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <div className="mx-auto flex h-16 max-w-[1400px] items-center justify-between gap-4 px-4 md:px-8">
-          <div className="flex items-center gap-3.5">
-            <Link href="/" className="flex items-center gap-3">
-              <img
-                src="/brand/ophelia-logo.png"
-                alt="Ophelia Roleplay"
-                className="h-9 w-auto object-contain drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] md:h-10"
-              />
-            </Link>
-            <div className="hidden h-5 w-px bg-[var(--border-subtle)] sm:block" />
-            <span className="hidden font-mono text-xs text-[var(--text-secondary)] sm:inline">
-              LIVE GANG PLAYTIME · WIB
-            </span>
+    <div className="badside-board min-h-[100dvh] bg-[var(--bs-canvas)] text-[var(--bs-text-primary)]">
+      {/* Top Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b border-[var(--bs-nav-border)] bg-[var(--bs-nav-bg)]">
+        <div className="mx-auto max-w-[1440px] px-4 py-[13px] md:px-6 lg:px-[36px]">
+          <div className="flex items-center justify-between gap-3">
+            {/* Brand & Live WIB Clock */}
+            <div className="flex min-w-0 items-center gap-[13px]">
+              <Link
+                href="/"
+                className="flex h-[36px] w-[124px] shrink-0 items-center justify-center rounded-[6px] bg-[#e6e8ee] px-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] transition-opacity hover:opacity-95"
+                aria-label="Ophelia Roleplay Beranda"
+              >
+                <img
+                  src="/brand/ophelia-logo.png"
+                  alt="Ophelia Roleplay"
+                  className="h-[28px] w-auto max-w-full object-contain"
+                />
+              </Link>
+
+              <div className="flex min-w-0 flex-col gap-[4px]">
+                <span className="truncate text-[11px] font-bold leading-none tracking-[1.1px] text-[var(--bs-text-primary)]">
+                  LIVE GANG PLAYTIME
+                </span>
+                <div className="flex items-center gap-[6px]">
+                  <span className="size-[5px] shrink-0 rounded-full bg-[#23d6a0]" />
+                  <span className="text-[11px] font-semibold leading-none text-[var(--bs-text-secondary)] tabular-nums">
+                    {clockWib}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Desktop & Tablet Actions */}
+            <div className="flex shrink-0 items-center gap-[8px]">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label="Ganti tema tampilan"
+                title={theme === 'dark' ? 'Beralih ke mode terang' : 'Beralih ke mode gelap'}
+                className="flex h-[35px] w-[37px] items-center justify-center rounded-[8px] border border-[var(--bs-btn-border)] bg-[var(--bs-btn-bg)] transition-[background-color,transform] duration-150 hover:bg-[var(--bs-btn-hover)] active:scale-[0.98] cursor-pointer"
+              >
+                {theme === 'dark' ? (
+                  <img
+                    src="/figma/badside/icon-tema.svg"
+                    alt=""
+                    width={15}
+                    height={15}
+                    className="size-[15px]"
+                  />
+                ) : (
+                  <Sun size={15} className="text-[var(--bs-text-primary)]" />
+                )}
+              </button>
+
+              <div className="hidden items-center gap-[8px] md:flex">
+                <button
+                  type="button"
+                  onClick={() => void query.refetch()}
+                  disabled={query.isFetching}
+                  title="Muat ulang data playtime"
+                  className="inline-flex h-[35px] items-center justify-center gap-[7px] rounded-[8px] border border-[var(--bs-btn-border)] bg-[var(--bs-btn-bg)] px-[11px] text-[12px] font-semibold text-[var(--bs-text-primary)] whitespace-nowrap transition-[background-color,transform] duration-150 hover:bg-[var(--bs-btn-hover)] active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+                >
+                  <img
+                    src="/figma/badside/icon-refresh.svg"
+                    alt=""
+                    width={15}
+                    height={15}
+                    className={`size-[15px] shrink-0 ${monoIconClass} ${query.isFetching ? 'animate-spin' : ''}`}
+                  />
+                  <span>Refresh</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setResetModalOpen(true)}
+                  title="Reset playtime mingguan, bulanan, atau all time dengan password"
+                  className="inline-flex h-[35px] items-center justify-center gap-[7px] rounded-[8px] border border-[var(--bs-btn-border)] bg-[var(--bs-btn-bg)] px-[11px] text-[12px] font-semibold text-[var(--bs-text-primary)] whitespace-nowrap transition-[background-color,transform] duration-150 hover:bg-[var(--bs-btn-hover)] active:scale-[0.98] cursor-pointer"
+                >
+                  <img
+                    src="/figma/badside/icon-reset.svg"
+                    alt=""
+                    width={15}
+                    height={15}
+                    className={`size-[15px] shrink-0 ${monoIconClass}`}
+                  />
+                  <span>Reset Playtime</span>
+                </button>
+
+                {user ? (
+                  <Link
+                    href="/gangs"
+                    className="inline-flex h-[35px] items-center justify-center gap-[7px] rounded-[8px] border border-[var(--bs-admin-border)] bg-[var(--bs-admin-bg)] px-[11px] text-[12px] font-semibold text-[#f5f5f7] whitespace-nowrap transition-[background-color,transform] duration-150 hover:bg-[var(--bs-admin-hover)] active:scale-[0.98]"
+                  >
+                    <SquaresFour size={15} weight="bold" />
+                    <span>Admin Panel</span>
+                  </Link>
+                ) : (
+                  <Link
+                    href="/login"
+                    className="inline-flex h-[35px] items-center justify-center gap-[7px] rounded-[8px] border border-[var(--bs-admin-border)] bg-[var(--bs-admin-bg)] px-[11px] text-[12px] font-semibold text-[#f5f5f7] whitespace-nowrap transition-[background-color,transform] duration-150 hover:bg-[var(--bs-admin-hover)] active:scale-[0.98]"
+                  >
+                    <img
+                      src="/figma/badside/icon-login.svg"
+                      alt=""
+                      width={15}
+                      height={15}
+                      className="size-[15px] shrink-0"
+                    />
+                    <span>Login Admin</span>
+                  </Link>
+                )}
+              </div>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setResetModalOpen(true)}
-              title="Reset playtime mingguan, bulanan, atau all time dengan password"
-            >
-              <LockKey size={15} />
-              <span className="hidden sm:inline">Reset Playtime</span>
-              <span className="sm:hidden">Reset</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
+          {/* Mobile Secondary Action Row (matches Figma Mobile 420px) */}
+          <div className="mt-3 grid grid-cols-3 gap-[8px] md:hidden">
+            <button
+              type="button"
               onClick={() => void query.refetch()}
               disabled={query.isFetching}
-              aria-label="Muat ulang data playtime"
-              title="Muat ulang data"
+              className="inline-flex h-[35px] items-center justify-center gap-[6px] rounded-[8px] border border-[var(--bs-btn-border)] bg-[var(--bs-btn-bg)] px-2 text-[11.5px] font-semibold text-[var(--bs-text-primary)] whitespace-nowrap transition-[background-color,transform] hover:bg-[var(--bs-btn-hover)] active:scale-[0.98] disabled:opacity-60 cursor-pointer"
             >
-              <ArrowsClockwise size={16} className={query.isFetching ? 'animate-spin' : ''} />
-              <span className="hidden md:inline">Refresh</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={toggleTheme}
-              aria-label="Ganti tema tampilan"
-              title="Ganti tema"
+              <img
+                src="/figma/badside/icon-refresh.svg"
+                alt=""
+                width={15}
+                height={15}
+                className={`size-[15px] shrink-0 ${monoIconClass} ${query.isFetching ? 'animate-spin' : ''}`}
+              />
+              <span>Refresh</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setResetModalOpen(true)}
+              className="inline-flex h-[35px] items-center justify-center gap-[6px] rounded-[8px] border border-[var(--bs-btn-border)] bg-[var(--bs-btn-bg)] px-2 text-[11.5px] font-semibold text-[var(--bs-text-primary)] whitespace-nowrap transition-[background-color,transform] hover:bg-[var(--bs-btn-hover)] active:scale-[0.98] cursor-pointer"
             >
-              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-            </Button>
+              <img
+                src="/figma/badside/icon-reset.svg"
+                alt=""
+                width={15}
+                height={15}
+                className={`size-[15px] shrink-0 ${monoIconClass}`}
+              />
+              <span className="truncate">Reset Playtime</span>
+            </button>
+
             {user ? (
-              <Link href="/gangs">
-                <Button size="sm">
-                  <SquaresFour size={15} />
-                  Admin Panel
-                </Button>
+              <Link
+                href="/gangs"
+                className="inline-flex h-[35px] items-center justify-center gap-[6px] rounded-[8px] border border-[var(--bs-admin-border)] bg-[var(--bs-admin-bg)] px-2 text-[11.5px] font-semibold text-[#f5f5f7] whitespace-nowrap transition-[background-color,transform] hover:bg-[var(--bs-admin-hover)] active:scale-[0.98]"
+              >
+                <SquaresFour size={14} weight="bold" />
+                <span>Admin</span>
               </Link>
             ) : (
-              <Link href="/login">
-                <Button variant="secondary" size="sm">
-                  <SignIn size={15} />
-                  Login Admin
-                </Button>
+              <Link
+                href="/login"
+                className="inline-flex h-[35px] items-center justify-center gap-[6px] rounded-[8px] border border-[var(--bs-admin-border)] bg-[var(--bs-admin-bg)] px-2 text-[11.5px] font-semibold text-[#f5f5f7] whitespace-nowrap transition-[background-color,transform] hover:bg-[var(--bs-admin-hover)] active:scale-[0.98]"
+              >
+                <img
+                  src="/figma/badside/icon-login.svg"
+                  alt=""
+                  width={15}
+                  height={15}
+                  className="size-[15px] shrink-0"
+                />
+                <span>Login Admin</span>
               </Link>
             )}
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1400px] space-y-6 px-4 py-6 md:px-8 md:py-8">
-        {/* Focused Page Title & Live Summary Strip */}
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)] md:text-3xl">
-              {activeGang ? activeGang.label : 'Playtime Anggota Gang'}
-            </h1>
-            <p className="mt-1 text-sm text-[var(--text-secondary)]">
-              {activeGang
-                ? `${activeGang.memberCount} pemegang kunci gang · ${activeGang.onlineCount} sedang online di kota.`
-                : 'Pantau playtime harian, mingguan, bulanan, dan all time seluruh anggota gang Ophelia Roleplay secara langsung.'}
-            </p>
-          </div>
-          {data && (
-            <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--text-secondary)]">
-              <StatusBadge
-                tone={data.attendanceWindow?.isActiveNow ? 'present' : 'neutral'}
-                liveDot={Boolean(data.attendanceWindow?.isActiveNow)}
-              >
-                Absensi: {data.attendanceWindow?.label ?? '19:00 – 02:00 WIB'}
-              </StatusBadge>
-              <span className="inline-flex items-center gap-1.5">
-                <Clock size={14} />
-                <span>Update: {formatWibDateTime(data.updatedAt)}</span>
-              </span>
-            </div>
-          )}
-        </div>
+      {/* Main Content */}
+      <main className="mx-auto flex max-w-[1440px] flex-col gap-[22px] px-4 pb-[32px] pt-[24px] md:px-6 lg:px-[36px]">
+        {/* Gang Overview Hero Banner */}
+        <section className="relative overflow-hidden rounded-[16px] border border-[var(--bs-hero-border)] bg-gradient-to-r from-[var(--bs-hero-from)] via-[var(--bs-hero-via)] via-[47%] to-[var(--bs-hero-to)] px-5 py-5 md:px-[26px] md:py-[22px]">
+          <img
+            src="/figma/badside/insignia-grid.svg"
+            alt=""
+            width={430}
+            height={166}
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 top-0 h-[166px] w-[430px] max-w-none select-none opacity-75 sm:opacity-100"
+          />
 
-        {/* Reset Success Notice */}
+          <div className="relative z-10 flex flex-col gap-[13px]">
+            <div className="flex flex-col gap-[4px]">
+              <div className="flex items-center gap-[7px]">
+                <span
+                  className="size-[7px] shrink-0 rounded-full"
+                  style={{ backgroundColor: activeGang?.colorHex || '#ff5a6c' }}
+                />
+                <span className="text-[10px] font-bold leading-none tracking-[1.95px] text-[#ff9ca7] uppercase">
+                  {activeGang ? 'GANG OVERVIEW' : 'OPHELIA BADSIDE OVERVIEW'}
+                </span>
+              </div>
+
+              <h1 className="text-[32px] font-black leading-[1.08] tracking-[-1.2px] text-[#f5f5f7] sm:text-[42px] lg:text-[48px] lg:tracking-[-1.35px]">
+                {activeGang ? activeGang.label : 'SEMUA GANG'}
+              </h1>
+
+              <p className="text-[13px] font-medium leading-snug text-[#d6bfc9]">
+                {query.isLoading
+                  ? 'Menghubungkan data live gang Ophelia Roleplay...'
+                  : activeGang
+                    ? `${activeGang.memberCount} pemegang kunci gang · ${activeGang.onlineCount} sedang online di kota.`
+                    : `${data?.summary.totalMembers ?? 0} pemegang kunci dari ${data?.summary.totalGangs ?? 0} gang · ${data?.summary.onlineMembers ?? 0} sedang online di kota.`}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-[14px] gap-y-2">
+              <div className="inline-flex items-center gap-[6px] rounded-[5px] bg-[#13302c] px-[8px] py-[5px]">
+                <img
+                  src="/figma/badside/icon-attendance.svg"
+                  alt=""
+                  width={13}
+                  height={13}
+                  className="size-[13px] shrink-0"
+                />
+                <span className="text-[10.5px] font-semibold leading-none text-[#57e3b8]">
+                  Absensi: {data?.attendanceWindow?.label ?? '19:00 – 02:00 WIB'}
+                </span>
+              </div>
+
+              <div className="inline-flex items-center gap-[6px] py-[4px]">
+                <img
+                  src="/figma/badside/icon-clock.svg"
+                  alt=""
+                  width={13}
+                  height={13}
+                  className="size-[13px] shrink-0"
+                />
+                <span className="text-[10.5px] font-medium leading-none text-[#cdbac4] tabular-nums">
+                  Update: {data ? formatWibDateTime(data.updatedAt) : '—'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Playtime Reset Confirmation Notice */}
         {resetNotice && (
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-600/30 bg-emerald-600/10 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+          <div className="flex items-center justify-between gap-3 rounded-[10px] border border-[#23d6a0]/35 bg-[#13302c] px-4 py-2.5 text-xs text-[#57e3b8]">
             <div className="flex items-center gap-2">
               <CheckCircle size={16} weight="fill" className="shrink-0" />
               <span>{resetNotice}</span>
@@ -276,289 +494,638 @@ export function PublicPlaytimeBoard() {
             <button
               type="button"
               onClick={() => setResetNotice(null)}
-              className="font-medium opacity-75 hover:opacity-100 cursor-pointer"
+              className="font-semibold opacity-80 hover:opacity-100 cursor-pointer"
             >
               Tutup
             </button>
           </div>
         )}
 
-        {/* Unified Metric Bar: Online + Hari Ini + Minggu Ini + Bulan Ini + All Time */}
-        <Panel className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] md:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
-          <div className="p-4">
-            <div className="text-xs text-[var(--text-secondary)]">Anggota Online / Total</div>
-            <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
-              <span className="text-2xl font-semibold text-emerald-600 dark:text-emerald-400">
-                {query.isLoading ? '—' : activeGang ? activeGang.onlineCount : data?.summary.onlineMembers ?? 0}
+        {/* Section 01: Ringkasan Playtime */}
+        <section className="flex flex-col gap-[11px]">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-[8px]">
+              <span className="font-badside-mono inline-flex items-center rounded-[5px] bg-[var(--bs-index-bg)] px-[6px] py-[4px] text-[10px] font-semibold leading-none text-[var(--bs-index-text)]">
+                01
               </span>
-              <span className="text-sm text-[var(--text-secondary)]">
-                / {query.isLoading ? '—' : activeGang ? activeGang.memberCount : data?.summary.totalMembers ?? 0}
-              </span>
+              <h2 className="text-[16px] font-bold leading-tight text-[var(--bs-text-primary)]">
+                Ringkasan Playtime
+              </h2>
             </div>
           </div>
 
-          <div className="p-4">
-            <div className="text-xs text-[var(--text-secondary)]">Playtime Hari Ini</div>
-            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
-              {query.isLoading
-                ? '—'
-                : fmtPlaytime(
-                    activeGang ? activeGang.todayPlaytimeSec : data?.summary.totalPlaytimeTodaySec ?? 0
-                  )}
-            </div>
-          </div>
-
-          <div className="p-4">
-            <div className="text-xs text-[var(--text-secondary)]">Playtime Minggu Ini</div>
-            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
-              {query.isLoading
-                ? '—'
-                : fmtPlaytime(
-                    activeGang ? activeGang.weeklyPlaytimeSec : data?.summary.totalPlaytimeWeekSec ?? 0
-                  )}
-            </div>
-            {activeResets?.weeklyResetAt && (
-              <div className="mt-1 font-mono text-[10px] text-[var(--text-secondary)]">
-                Reset: {formatWibDateTime(activeResets.weeklyResetAt)}
-              </div>
-            )}
-          </div>
-
-          <div className="p-4">
-            <div className="flex items-center justify-between gap-1 text-xs text-[var(--text-secondary)]">
-              <span>Playtime Bulan Ini</span>
-              <span className="font-mono text-[10px]">
-                Target {(activeGang?.monthlyTargetHours ?? data?.summary.monthlyTargetHoursPerGang ?? 1200).toLocaleString('id-ID')}j
-              </span>
-            </div>
-            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
-              {query.isLoading
-                ? '—'
-                : fmtPlaytime(
-                    activeGang ? activeGang.monthlyPlaytimeSec : data?.summary.totalPlaytimeMonthSec ?? 0
-                  )}
-            </div>
-            {!query.isLoading && data && (
-              activeGang ? (
-                <div className="mt-1.5 space-y-1">
-                  <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                    <div
-                      className="h-full rounded-full bg-[var(--accent-primary)] transition-all"
-                      style={{ width: `${Math.min(100, activeGang.monthlyProgressPct ?? 0)}%` }}
-                    />
-                  </div>
-                  <div className="font-mono text-[10px] text-[var(--text-secondary)] tabular-nums">
-                    {activeGang.monthlyProgressPct ?? 0}% dari target {(activeGang.monthlyTargetHours ?? 1200).toLocaleString('id-ID')} jam/bulan
-                  </div>
+          <div className="grid grid-cols-2 gap-[12px] md:grid-cols-6 lg:grid-cols-5">
+            {/* Card 1: Anggota Online / Total */}
+            <div className="order-1 col-span-1 flex min-h-[120px] flex-col gap-[5px] rounded-[12px] border border-[var(--bs-card-border)] bg-gradient-to-b from-[var(--bs-card-from)] to-[var(--bs-card-to)] px-[14px] py-[11px] md:col-span-2 lg:order-1 lg:col-span-1">
+              <div className="flex items-center justify-between">
+                <div className="flex size-[27px] items-center justify-center rounded-[7px] bg-[#23d6a0]/11">
+                  <img
+                    src="/figma/badside/icon-status.svg"
+                    alt=""
+                    width={15}
+                    height={15}
+                    className="size-[15px]"
+                  />
                 </div>
-              ) : (
-                <div className="mt-1 font-mono text-[10px] text-[var(--text-secondary)] tabular-nums">
-                  AVG/gang: {fmtPlaytime(data.summary.avgMonthlyPlaytimePerGangSec ?? 0)} / {(data.summary.monthlyTargetHoursPerGang ?? 1200).toLocaleString('id-ID')}j
-                </div>
-              )
-            )}
-            {activeResets?.monthlyResetAt && (
-              <div className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                Reset: {formatWibDateTime(activeResets.monthlyResetAt)}
+                <span className="text-[9px] font-bold tracking-[0.75px] text-[var(--bs-emerald)]">
+                  STATUS
+                </span>
               </div>
-            )}
-          </div>
-
-          <div className="col-span-2 p-4 md:col-span-1">
-            <div className="text-xs text-[var(--text-secondary)]">All Time Playtime</div>
-            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
-              {query.isLoading
-                ? '—'
-                : fmtPlaytime(
-                    activeGang ? activeGang.totalPlaytimeSec : data?.summary.totalPlaytimeAllSec ?? 0
-                  )}
+              <span className="mt-0.5 text-[11px] font-semibold text-[var(--bs-text-secondary)]">
+                Anggota Online / Total
+              </span>
+              <div className="font-badside-mono mt-auto flex items-baseline gap-[6px] tabular-nums">
+                <span className="text-[23px] font-semibold leading-none tracking-[-0.75px] text-[var(--bs-emerald)]">
+                  {query.isLoading
+                    ? '—'
+                    : activeGang
+                      ? activeGang.onlineCount
+                      : data?.summary.onlineMembers ?? 0}
+                </span>
+                <span className="text-[12px] font-medium text-[var(--bs-text-secondary)]">
+                  / {query.isLoading ? '—' : totalScopeMembers}
+                </span>
+              </div>
             </div>
-            {activeResets?.allTimeResetAt && (
-              <div className="mt-1 font-mono text-[10px] text-[var(--text-secondary)]">
-                Reset: {formatWibDateTime(activeResets.allTimeResetAt)}
+
+            {/* Card 2: Playtime Hari Ini */}
+            <div className="order-2 col-span-1 flex min-h-[120px] flex-col gap-[5px] rounded-[12px] border border-[var(--bs-card-border)] bg-gradient-to-b from-[var(--bs-card-from)] to-[var(--bs-card-to)] px-[14px] py-[11px] md:col-span-2 lg:order-2 lg:col-span-1">
+              <div className="flex items-center justify-between">
+                <div className="flex size-[27px] items-center justify-center rounded-[7px] bg-[#ff8592]/11">
+                  <img
+                    src="/figma/badside/icon-today.svg"
+                    alt=""
+                    width={15}
+                    height={15}
+                    className="size-[15px]"
+                  />
+                </div>
+                <span className="text-[9px] font-bold tracking-[0.75px] text-[var(--bs-rose-accent)]">
+                  HARI INI
+                </span>
               </div>
-            )}
+              <span className="mt-0.5 text-[11px] font-semibold text-[var(--bs-text-secondary)]">
+                Playtime Hari Ini
+              </span>
+              <div className="font-badside-mono mt-auto text-[23px] font-semibold leading-none tracking-[-0.75px] text-[var(--bs-text-primary)] tabular-nums">
+                {query.isLoading
+                  ? '—'
+                  : fmtPlaytime(
+                      activeGang
+                        ? activeGang.todayPlaytimeSec
+                        : data?.summary.totalPlaytimeTodaySec ?? 0
+                    )}
+              </div>
+            </div>
+
+            {/* Card 3: Playtime Minggu Ini */}
+            <div className="order-3 col-span-1 flex min-h-[120px] flex-col gap-[5px] rounded-[12px] border border-[var(--bs-card-border)] bg-gradient-to-b from-[var(--bs-card-from)] to-[var(--bs-card-to)] px-[14px] py-[11px] md:col-span-2 lg:order-3 lg:col-span-1">
+              <div className="flex items-center justify-between">
+                <div className="flex size-[27px] items-center justify-center rounded-[7px] bg-[#b5a3f2]/11">
+                  <img
+                    src="/figma/badside/icon-week.svg"
+                    alt=""
+                    width={15}
+                    height={15}
+                    className="size-[15px]"
+                  />
+                </div>
+                <span className="text-[9px] font-bold tracking-[0.75px] text-[var(--bs-violet-accent)]">
+                  MINGGU
+                </span>
+              </div>
+              <span className="mt-0.5 text-[11px] font-semibold text-[var(--bs-text-secondary)]">
+                Playtime Minggu Ini
+              </span>
+              <div className="font-badside-mono mt-auto text-[23px] font-semibold leading-none tracking-[-0.75px] text-[var(--bs-text-primary)] tabular-nums">
+                {query.isLoading
+                  ? '—'
+                  : fmtPlaytime(
+                      activeGang
+                        ? activeGang.weeklyPlaytimeSec
+                        : data?.summary.totalPlaytimeWeekSec ?? 0
+                    )}
+              </div>
+              {activeResets?.weeklyResetAt && (
+                <div className="font-badside-mono truncate text-[9.5px] text-[var(--bs-text-secondary)]">
+                  Reset: {formatWibDateTime(activeResets.weeklyResetAt)}
+                </div>
+              )}
+            </div>
+
+            {/* Card 4: Playtime Bulan Ini (Target Card — full width row 3 on Mobile, 3/6 on Tablet, 4/5 on Desktop) */}
+            <div className="order-5 col-span-2 flex min-h-[120px] flex-col gap-[5px] rounded-[12px] border border-[var(--bs-target-border)] bg-gradient-to-b from-[var(--bs-target-from)] to-[var(--bs-target-to)] px-[14px] py-[11px] md:order-4 md:col-span-3 lg:order-4 lg:col-span-1">
+              <div className="flex items-center justify-between">
+                <div className="flex size-[27px] items-center justify-center rounded-[7px] bg-[#d6ac65]/11">
+                  <img
+                    src="/figma/badside/icon-target.svg"
+                    alt=""
+                    width={15}
+                    height={15}
+                    className="size-[15px]"
+                  />
+                </div>
+                <span className="text-[9px] font-bold tracking-[0.75px] text-[var(--bs-gold-accent)]">
+                  TARGET
+                </span>
+              </div>
+              <span className="mt-0.5 text-[11px] font-semibold text-[var(--bs-text-secondary)]">
+                Playtime Bulan Ini
+              </span>
+              <div className="font-badside-mono text-[23px] font-semibold leading-none tracking-[-0.75px] text-[var(--bs-text-primary)] tabular-nums">
+                {query.isLoading
+                  ? '—'
+                  : fmtPlaytime(
+                      activeGang
+                        ? activeGang.monthlyPlaytimeSec
+                        : data?.summary.totalPlaytimeMonthSec ?? 0
+                    )}
+              </div>
+              <div className="mt-auto space-y-[5px] pt-1">
+                <div className="h-[4px] w-full overflow-hidden rounded-[2px] bg-[var(--bs-target-track)]">
+                  <div
+                    className="h-full rounded-[2px] bg-[var(--bs-target-fill)] transition-[width] duration-300"
+                    style={{ width: `${monthlyBarWidth}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[9.5px] leading-none">
+                  <span className="font-badside-mono font-semibold text-[var(--bs-gold-accent)] tabular-nums">
+                    {query.isLoading ? '—' : monthlyPctLabel}
+                  </span>
+                  <span className="truncate font-medium text-[var(--bs-text-secondary)] tabular-nums">
+                    {activeGang
+                      ? `Target: ${targetHours.toLocaleString('id-ID')} jam/bulan`
+                      : `AVG ${fmtPlaytime(data?.summary.avgMonthlyPlaytimePerGangSec ?? 0)} / ${targetHours.toLocaleString('id-ID')}j`}
+                  </span>
+                </div>
+                {activeResets?.monthlyResetAt && (
+                  <div className="font-badside-mono truncate text-[9px] text-[var(--bs-text-secondary)]">
+                    Reset: {formatWibDateTime(activeResets.monthlyResetAt)}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Card 5: All Time Playtime */}
+            <div className="order-4 col-span-1 flex min-h-[120px] flex-col gap-[5px] rounded-[12px] border border-[var(--bs-card-border)] bg-gradient-to-b from-[var(--bs-card-from)] to-[var(--bs-card-to)] px-[14px] py-[11px] md:order-5 md:col-span-3 lg:order-5 lg:col-span-1">
+              <div className="flex items-center justify-between">
+                <div className="flex size-[27px] items-center justify-center rounded-[7px] bg-[#87add8]/11">
+                  <img
+                    src="/figma/badside/icon-alltime.svg"
+                    alt=""
+                    width={15}
+                    height={15}
+                    className="size-[15px]"
+                  />
+                </div>
+                <span className="text-[9px] font-bold tracking-[0.75px] text-[var(--bs-sky-accent)]">
+                  ALL TIME
+                </span>
+              </div>
+              <span className="mt-0.5 text-[11px] font-semibold text-[var(--bs-text-secondary)]">
+                All Time Playtime
+              </span>
+              <div className="font-badside-mono mt-auto text-[23px] font-semibold leading-none tracking-[-0.75px] text-[var(--bs-text-primary)] tabular-nums">
+                {query.isLoading
+                  ? '—'
+                  : fmtPlaytime(
+                      activeGang
+                        ? activeGang.totalPlaytimeSec
+                        : data?.summary.totalPlaytimeAllSec ?? 0
+                    )}
+              </div>
+              {activeResets?.allTimeResetAt && (
+                <div className="font-badside-mono truncate text-[9.5px] text-[var(--bs-text-secondary)]">
+                  Reset: {formatWibDateTime(activeResets.allTimeResetAt)}
+                </div>
+              )}
+            </div>
           </div>
-        </Panel>
+        </section>
 
-        {/* Horizontal Gang Filter Strip */}
-        {data && data.gangs.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSelectedGangKey('')}
-              className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                selectedGangKey === ''
-                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
-              }`}
-            >
-              <UsersThree size={14} />
-              <span>Semua Gang</span>
-              <span className="font-mono opacity-80">{data.summary.totalMembers}</span>
-            </button>
+        {/* Section 02: Pilih Gang */}
+        <section className="flex flex-col gap-[10px]">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-[8px]">
+              <span className="font-badside-mono inline-flex items-center rounded-[5px] bg-[var(--bs-index-bg)] px-[6px] py-[4px] text-[10px] font-semibold leading-none text-[var(--bs-index-text)]">
+                02
+              </span>
+              <h2 className="text-[16px] font-bold leading-tight text-[var(--bs-text-primary)]">
+                Pilih Gang
+              </h2>
+            </div>
 
-            {data.gangs.map((g) => {
-              const selected = selectedGangKey === g.gangKey;
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  onClick={() => setSelectedGangKey(selected ? '' : g.gangKey)}
-                  className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                    selected
-                      ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+            <span className="hidden text-[10px] font-semibold tracking-[0.5px] text-[var(--bs-text-secondary)] lg:inline">
+              ONLINE / TOTAL
+            </span>
+            <span className="inline text-[10px] font-semibold tracking-[0.5px] text-[var(--bs-text-secondary)] lg:hidden">
+              GESER UNTUK MELIHAT →
+            </span>
+          </div>
+
+          {query.isLoading ? (
+            <div className="flex gap-[7px] overflow-hidden">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="h-[35px] w-28 shrink-0 animate-pulse rounded-[8px] border border-[var(--bs-chip-border)] bg-[var(--bs-chip-bg)]"
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="flex items-center gap-[7px] overflow-x-auto pb-1.5 lg:flex-wrap lg:overflow-visible lg:pb-0">
+              {/* Semua Gang Chip */}
+              <button
+                type="button"
+                onClick={() => setSelectedGangKey('')}
+                className={`inline-flex h-[35px] shrink-0 items-center gap-[7px] rounded-[8px] border px-[9px] py-[7px] text-[11px] whitespace-nowrap transition-[background-color,border-color,transform] duration-150 active:scale-[0.98] cursor-pointer ${
+                  selectedGangKey === ''
+                    ? 'border-[var(--bs-chip-active-border)] bg-[var(--bs-chip-active-bg)] font-bold text-[#f5f5f7]'
+                    : 'border-[var(--bs-chip-border)] bg-[var(--bs-chip-bg)] font-semibold text-[var(--bs-text-primary)] hover:bg-[var(--bs-chip-hover)]'
+                }`}
+              >
+                <img
+                  src="/figma/badside/icon-allgangs.svg"
+                  alt=""
+                  width={13}
+                  height={13}
+                  className={`size-[13px] shrink-0 ${
+                    selectedGangKey === '' ? '' : monoIconClass
+                  }`}
+                />
+                <span>Semua Gang</span>
+                <span
+                  className={`font-badside-mono inline-flex items-center rounded-[4px] px-[5px] py-[3px] text-[10px] font-medium leading-none tabular-nums ${
+                    selectedGangKey === ''
+                      ? 'bg-[var(--bs-chip-active-count-bg)] text-[var(--bs-chip-active-count-text)]'
+                      : 'bg-[var(--bs-chip-count-bg)] text-[var(--bs-chip-count-text)]'
                   }`}
                 >
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-sm border border-black/15"
-                    style={{ backgroundColor: g.colorHex || '#DC2626' }}
+                  {data?.summary.totalMembers ?? 0}
+                </span>
+              </button>
+
+              {/* Individual Gang Chips */}
+              {orderedGangs.map((g) => {
+                const selected = selectedGangKey === g.gangKey;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setSelectedGangKey(selected ? '' : g.gangKey)}
+                    className={`inline-flex h-[35px] shrink-0 items-center gap-[7px] rounded-[8px] border px-[9px] py-[7px] text-[11px] whitespace-nowrap transition-[background-color,border-color,transform] duration-150 active:scale-[0.98] cursor-pointer ${
+                      selected
+                        ? 'border-[var(--bs-chip-active-border)] bg-[var(--bs-chip-active-bg)] font-bold text-[#f5f5f7]'
+                        : 'border-[var(--bs-chip-border)] bg-[var(--bs-chip-bg)] font-semibold text-[var(--bs-text-primary)] hover:bg-[var(--bs-chip-hover)]'
+                    }`}
+                  >
+                    <span
+                      className="size-[7px] shrink-0 rounded-[3px]"
+                      style={{
+                        backgroundColor: selected ? '#ff6979' : g.colorHex || '#ff6979',
+                      }}
+                    />
+                    <span>{g.label}</span>
+                    <span
+                      className={`font-badside-mono inline-flex items-center rounded-[4px] px-[5px] py-[3px] text-[10px] leading-none tabular-nums ${
+                        selected
+                          ? 'bg-[var(--bs-chip-active-count-bg)] text-[var(--bs-chip-active-count-text)]'
+                          : 'bg-[var(--bs-chip-count-bg)] text-[var(--bs-chip-count-text)]'
+                      }`}
+                    >
+                      {g.onlineCount > 0 ? (
+                        <>
+                          <span
+                            className={`font-semibold ${
+                              selected ? 'text-[#57e3b8]' : 'text-[var(--bs-emerald)]'
+                            }`}
+                          >
+                            {g.onlineCount}
+                          </span>
+                          <span className="font-medium">/{g.memberCount}</span>
+                        </>
+                      ) : (
+                        <span className="font-medium">{g.memberCount}</span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Section 03: Daftar Anggota */}
+        <section className="flex flex-col gap-[11px]">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-[8px]">
+              <span className="font-badside-mono inline-flex items-center rounded-[5px] bg-[var(--bs-index-bg)] px-[6px] py-[4px] text-[10px] font-semibold leading-none text-[var(--bs-index-text)]">
+                03
+              </span>
+              <h2 className="text-[16px] font-bold leading-tight text-[var(--bs-text-primary)]">
+                Daftar Anggota
+              </h2>
+            </div>
+
+            <span className="inline-flex items-center rounded-[5px] bg-[var(--bs-count-pill-bg)] px-[8px] py-[4px] text-[10.5px] font-semibold leading-none text-[var(--bs-count-pill-text)] tabular-nums">
+              {visiblePlayers.length} anggota
+            </span>
+          </div>
+
+          {query.error ? (
+            <ErrorState
+              message={`Gagal memuat data playtime: ${(query.error as Error).message}`}
+              onRetry={() => void query.refetch()}
+            />
+          ) : (
+            <div className="overflow-hidden rounded-[13px] border border-[var(--bs-panel-border)] bg-[var(--bs-panel-bg)]">
+              {/* Search & Filter Toolbar */}
+              <div className="flex flex-col gap-[8px] border-b border-[var(--bs-panel-border)]/70 bg-[var(--bs-toolbar-bg)] px-[13px] py-[11px] md:flex-row md:items-center">
+                {/* Search Box */}
+                <div className="relative flex-1">
+                  <img
+                    src="/figma/badside/icon-search.svg"
+                    alt=""
+                    width={15}
+                    height={15}
+                    className={`pointer-events-none absolute left-[11px] top-1/2 size-[15px] -translate-y-1/2 ${monoIconClass}`}
                   />
-                  <span>{g.label}</span>
-                  <span className="font-mono opacity-75">
-                    {g.onlineCount > 0 ? `${g.onlineCount}/` : ''}
-                    {g.memberCount}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+                  <input
+                    type="text"
+                    placeholder="Cari nama karakter, gang, atau pangkat..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    aria-label="Cari nama karakter, gang, atau pangkat"
+                    className="h-[37px] w-full rounded-[7px] border border-[var(--bs-panel-border)] bg-[var(--bs-input-bg)] pl-[34px] pr-3 text-[12px] font-medium text-[var(--bs-text-primary)] placeholder:text-[var(--bs-text-muted)] focus:border-[#f55365] focus:outline-none"
+                  />
+                </div>
 
-        {/* Search, Status & Sort Controls */}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-          <div className="relative md:col-span-6">
-            <MagnifyingGlass
-              size={16}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]"
-            />
-            <input
-              type="text"
-              placeholder="Cari nama karakter, gang, atau pangkat..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="h-10 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-primary)] focus:outline-none"
-            />
-          </div>
+                {/* Status & Sort Selects */}
+                <div className="grid grid-cols-2 gap-[8px] md:flex md:shrink-0 md:items-center">
+                  <div className="relative">
+                    <img
+                      src="/figma/badside/icon-filter.svg"
+                      alt=""
+                      width={14}
+                      height={14}
+                      className={`pointer-events-none absolute left-[10px] top-1/2 size-[14px] -translate-y-1/2 ${monoIconClass}`}
+                    />
+                    <select
+                      value={onlineFilter}
+                      onChange={(e) => setOnlineFilter(e.target.value)}
+                      aria-label="Filter status online"
+                      className="h-[37px] w-full appearance-none rounded-[7px] border border-[var(--bs-select-border)] bg-[var(--bs-select-bg)] pl-[30px] pr-[30px] text-[12px] font-semibold text-[var(--bs-text-primary)] focus:border-[#f55365] focus:outline-none md:w-auto cursor-pointer"
+                    >
+                      <option value="">Semua Status</option>
+                      <option value="true">Online Saja</option>
+                      <option value="false">Offline Saja</option>
+                    </select>
+                    <img
+                      src="/figma/badside/icon-chevron.svg"
+                      alt=""
+                      width={13}
+                      height={13}
+                      className={`pointer-events-none absolute right-[10px] top-1/2 size-[13px] -translate-y-1/2 ${monoIconClass}`}
+                    />
+                  </div>
 
-          <div className="md:col-span-3">
-            <Select value={onlineFilter} onChange={(e) => setOnlineFilter(e.target.value)}>
-              <option value="">Semua Status</option>
-              <option value="true">Online Saja</option>
-              <option value="false">Offline Saja</option>
-            </Select>
-          </div>
+                  <div className="relative">
+                    <img
+                      src="/figma/badside/icon-sort.svg"
+                      alt=""
+                      width={14}
+                      height={14}
+                      className={`pointer-events-none absolute left-[10px] top-1/2 size-[14px] -translate-y-1/2 ${monoIconClass}`}
+                    />
+                    <select
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as SortOption)}
+                      aria-label="Urutkan daftar anggota"
+                      className="h-[37px] w-full appearance-none rounded-[7px] border border-[var(--bs-select-border)] bg-[var(--bs-select-bg)] pl-[30px] pr-[30px] text-[12px] font-semibold text-[var(--bs-text-primary)] focus:border-[#f55365] focus:outline-none md:w-auto cursor-pointer"
+                    >
+                      <option value="total">Urutkan: All Time Playtime</option>
+                      <option value="month">Urutkan: Playtime Bulan Ini</option>
+                      <option value="week">Urutkan: Playtime Minggu Ini</option>
+                      <option value="today">Urutkan: Playtime Hari Ini</option>
+                      <option value="name">Urutkan: Nama A–Z</option>
+                    </select>
+                    <img
+                      src="/figma/badside/icon-chevron.svg"
+                      alt=""
+                      width={13}
+                      height={13}
+                      className={`pointer-events-none absolute right-[10px] top-1/2 size-[13px] -translate-y-1/2 ${monoIconClass}`}
+                    />
+                  </div>
+                </div>
+              </div>
 
-          <div className="md:col-span-3">
-            <Select
-              value={sortBy}
-              onChange={(e) =>
-                setSortBy(e.target.value as 'total' | 'month' | 'week' | 'today' | 'name')
-              }
-            >
-              <option value="total">Urutkan: All Time Playtime</option>
-              <option value="month">Urutkan: Playtime Bulan Ini</option>
-              <option value="week">Urutkan: Playtime Minggu Ini</option>
-              <option value="today">Urutkan: Playtime Hari Ini</option>
-              <option value="name">Urutkan: Nama A–Z</option>
-            </Select>
-          </div>
-        </div>
-
-        {/* Main Public Playtime Directory Table */}
-        {query.error ? (
-          <ErrorState
-            message={`Gagal memuat data playtime: ${(query.error as Error).message}`}
-            onRetry={() => void query.refetch()}
-          />
-        ) : (
-          <Panel>
-            {query.isLoading ? (
-              <TableSkeleton rows={10} cols={8} />
-            ) : visiblePlayers.length === 0 ? (
-              <EmptyState
-                title="Tidak ada data player yang cocok"
-                description={
-                  search || selectedGangKey || onlineFilter
-                    ? 'Coba hapus filter atau kata kunci pencarian untuk melihat seluruh pemegang kunci gang.'
-                    : 'Daftar anggota akan muncul otomatis begitu server FiveM menyinkronkan data gang lewat gas_bridge.'
-                }
-              />
-            ) : (
-              <>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 text-xs text-[var(--text-secondary)]">
-                      <tr>
-                        <th className="w-12 px-4 py-3 font-medium">#</th>
-                        <th className="px-4 py-3 font-medium">Nama Karakter</th>
-                        <th className="px-4 py-3 font-medium">Gang & Pangkat</th>
-                        <th className="px-4 py-3 font-medium">Status</th>
-                        <th className="px-4 py-3 text-right font-medium">Hari Ini</th>
-                        <th className="px-4 py-3 text-right font-medium">Minggu Ini</th>
-                        <th className="px-4 py-3 text-right font-medium">Bulan Ini</th>
-                        <th className="px-4 py-3 text-right font-medium">All Time</th>
-                        <th className="px-4 py-3 text-right font-medium">Terakhir Online</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border-subtle)]">
-                      {visiblePlayers.map((p, index) => (
-                        <tr key={`${p.gangKey}:${p.id}`} className="hover:bg-[var(--bg-elevated)]/40">
-                          <td className="px-4 py-3 font-mono text-xs text-[var(--text-secondary)] tabular-nums">
-                            {String(index + 1).padStart(2, '0')}
-                          </td>
-                          <td className="px-4 py-3 font-medium text-[var(--text-primary)]">
-                            {p.characterName}
-                          </td>
-                          <td className="px-4 py-3 text-xs">
-                            <div className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
-                              <span
-                                className="h-2 w-2 shrink-0 rounded-sm"
-                                style={{ backgroundColor: p.gangColorHex || '#DC2626' }}
-                              />
-                              <span>{p.gangLabel}</span>
-                            </div>
-                            <div className="mt-0.5 text-[var(--text-secondary)]">{p.gradeName}</div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <StatusBadge tone={p.isOnline ? 'present' : 'neutral'} liveDot={p.isOnline}>
-                              {p.isOnline ? 'Online' : 'Offline'}
-                            </StatusBadge>
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
-                            {fmtPlaytime(p.todayPlaytimeSec)}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
-                            {fmtPlaytime(p.weeklyPlaytimeSec)}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
-                            {fmtPlaytime(p.monthlyPlaytimeSec)}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono text-xs font-semibold tabular-nums">
-                            {fmtPlaytime(p.totalPlaytimeSec)}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono text-xs text-[var(--text-secondary)] tabular-nums">
-                            {formatWibDateTime(p.lastSeenAt)}
-                          </td>
+              {/* Member Roster Table */}
+              {query.isLoading ? (
+                <div className="divide-y divide-[var(--bs-row-border)]">
+                  {Array.from({ length: 6 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center justify-between gap-4 px-[18px] py-[13px]"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="h-3.5 w-6 animate-pulse rounded bg-[var(--bs-thead-bg)]" />
+                        <div className="size-[32px] animate-pulse rounded-[8px] bg-[var(--bs-thead-bg)]" />
+                        <div className="h-4 w-36 animate-pulse rounded bg-[var(--bs-thead-bg)]" />
+                      </div>
+                      <div className="hidden gap-8 sm:flex">
+                        <div className="h-3.5 w-14 animate-pulse rounded bg-[var(--bs-thead-bg)]" />
+                        <div className="h-3.5 w-14 animate-pulse rounded bg-[var(--bs-thead-bg)]" />
+                        <div className="h-3.5 w-14 animate-pulse rounded bg-[var(--bs-thead-bg)]" />
+                        <div className="h-3.5 w-28 animate-pulse rounded bg-[var(--bs-thead-bg)]" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : visiblePlayers.length === 0 ? (
+                <div className="flex flex-col items-start gap-1.5 px-6 py-12 text-left">
+                  <p className="text-sm font-semibold text-[var(--bs-text-primary)]">
+                    Tidak ada data player yang cocok
+                  </p>
+                  <p className="max-w-lg text-xs leading-relaxed text-[var(--bs-text-secondary)]">
+                    {search || selectedGangKey || onlineFilter
+                      ? 'Coba hapus filter atau kata kunci pencarian untuk melihat seluruh pemegang kunci gang.'
+                      : 'Daftar anggota akan muncul otomatis begitu server FiveM menyinkronkan data gang lewat gas_bridge.'}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[960px] border-collapse text-left">
+                      <thead>
+                        <tr className="border-b border-[var(--bs-thead-border)] bg-[var(--bs-thead-bg)] text-[11px] font-bold text-[var(--bs-thead-text)]">
+                          <th className="w-[62px] py-[11px] pl-[18px] pr-2 font-bold">#</th>
+                          <th className="min-w-[220px] px-2 py-[11px] font-bold">
+                            Nama Karakter
+                          </th>
+                          <th className="min-w-[168px] px-2 py-[11px] font-bold">
+                            Gang &amp; Pangkat
+                          </th>
+                          <th className="w-[116px] px-2 py-[11px] font-bold">Status</th>
+                          <th className="w-[110px] px-2 py-[11px] text-right font-bold">
+                            {renderSortHeader('Hari Ini', 'today')}
+                          </th>
+                          <th className="w-[114px] px-2 py-[11px] text-right font-bold">
+                            {renderSortHeader('Minggu Ini', 'week')}
+                          </th>
+                          <th className="w-[110px] px-2 py-[11px] text-right font-bold">
+                            {renderSortHeader('Bulan Ini', 'month')}
+                          </th>
+                          <th className="w-[114px] px-2 py-[11px] text-right font-bold">
+                            {renderSortHeader('All Time', 'total')}
+                          </th>
+                          <th className="w-[210px] py-[11px] pl-2 pr-[18px] text-right font-bold">
+                            Terakhir Online
+                          </th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-3 text-xs text-[var(--text-secondary)]">
-                  <span>
-                    Menampilkan <strong className="text-[var(--text-primary)]">{visiblePlayers.length}</strong> anggota
-                    {activeGang ? ` di ${activeGang.label}` : ' dari seluruh gang'}
-                  </span>
-                  <span className="font-mono">
-                    Update Bot Discord: 00, 03, 06, 09, 12, 15, 18, 21 WIB · Absensi 19:00–02:00 WIB
-                  </span>
-                </div>
-              </>
-            )}
-          </Panel>
-        )}
+                      </thead>
+                      <tbody className="divide-y divide-[var(--bs-row-border)]">
+                        {visiblePlayers.map((p, index) => {
+                          const isTopHighlight =
+                            index === 0 && sortBy !== 'name' && p.totalPlaytimeSec > 0;
+                          const rowBgClass = isTopHighlight
+                            ? 'bg-[var(--bs-row-top)]'
+                            : index % 2 === 1
+                              ? 'bg-[var(--bs-row-even)]'
+                              : 'bg-[var(--bs-row-odd)]';
+
+                          return (
+                            <tr
+                              key={`${p.gangKey}:${p.id}`}
+                              className={`${rowBgClass} transition-colors hover:bg-[var(--bs-row-hover)]`}
+                            >
+                              {/* Rank */}
+                              <td className="font-badside-mono py-[9px] pl-[18px] pr-2 text-[11px] font-medium text-[var(--bs-text-muted)] tabular-nums">
+                                {String(index + 1).padStart(2, '0')}
+                              </td>
+
+                              {/* Avatar Initials + Character Name */}
+                              <td className="px-2 py-[9px]">
+                                <div className="flex items-center gap-[9px]">
+                                  <div
+                                    className={`flex size-[32px] shrink-0 items-center justify-center rounded-[8px] border text-[10px] font-bold ${
+                                      isTopHighlight
+                                        ? 'border-[var(--bs-avatar-top-border)] bg-[var(--bs-avatar-top-bg)] text-[var(--bs-avatar-text)]'
+                                        : 'border-[var(--bs-avatar-border)] bg-[var(--bs-avatar-bg)] text-[var(--bs-avatar-text)]'
+                                    }`}
+                                  >
+                                    {getInitials(p.characterName)}
+                                  </div>
+                                  <span className="text-[13px] font-semibold text-[var(--bs-text-primary)]">
+                                    {p.characterName}
+                                  </span>
+                                </div>
+                              </td>
+
+                              {/* Gang & Rank */}
+                              <td className="px-2 py-[9px]">
+                                <div className="flex flex-col gap-[3px]">
+                                  <div className="flex items-center gap-[5px]">
+                                    <span
+                                      className="size-[5px] shrink-0 rounded-full"
+                                      style={{ backgroundColor: p.gangColorHex || '#ff6979' }}
+                                    />
+                                    <span className="text-[10.5px] font-bold leading-none text-[var(--bs-gang-text)]">
+                                      {p.gangLabel}
+                                    </span>
+                                  </div>
+                                  <span className="text-[9.5px] font-medium leading-none text-[var(--bs-text-muted)] uppercase">
+                                    {p.gradeName}
+                                  </span>
+                                </div>
+                              </td>
+
+                              {/* Online / Offline Badge */}
+                              <td className="px-2 py-[9px]">
+                                {p.isOnline ? (
+                                  <span className="inline-flex items-center gap-[5px] rounded-[6px] border border-[#23d6a0]/30 bg-[#13302c] px-[8px] py-[4px] text-[10px] font-semibold leading-none text-[#57e3b8]">
+                                    <span className="size-[5px] rounded-full bg-[#23d6a0]" />
+                                    Online
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-[5px] rounded-[6px] bg-[var(--bs-badge-offline-bg)] px-[8px] py-[4px] text-[10px] font-semibold leading-none text-[var(--bs-badge-offline-text)]">
+                                    <span className="size-[5px] rounded-full bg-[var(--bs-badge-offline-dot)]" />
+                                    Offline
+                                  </span>
+                                )}
+                              </td>
+
+                              {/* Hari Ini */}
+                              <td
+                                className={`font-badside-mono px-2 py-[9px] text-right text-[11px] font-medium tabular-nums ${
+                                  p.todayPlaytimeSec > 0
+                                    ? 'text-[var(--bs-text-primary)]'
+                                    : 'text-[var(--bs-text-muted)]'
+                                }`}
+                              >
+                                {fmtPlaytime(p.todayPlaytimeSec)}
+                              </td>
+
+                              {/* Minggu Ini */}
+                              <td
+                                className={`font-badside-mono px-2 py-[9px] text-right text-[11px] font-medium tabular-nums ${
+                                  p.weeklyPlaytimeSec > 0
+                                    ? 'text-[var(--bs-text-primary)]'
+                                    : 'text-[var(--bs-text-muted)]'
+                                }`}
+                              >
+                                {fmtPlaytime(p.weeklyPlaytimeSec)}
+                              </td>
+
+                              {/* Bulan Ini */}
+                              <td
+                                className={`font-badside-mono px-2 py-[9px] text-right text-[11px] font-medium tabular-nums ${
+                                  p.monthlyPlaytimeSec > 0
+                                    ? 'text-[var(--bs-text-primary)]'
+                                    : 'text-[var(--bs-text-muted)]'
+                                }`}
+                              >
+                                {fmtPlaytime(p.monthlyPlaytimeSec)}
+                              </td>
+
+                              {/* All Time */}
+                              <td
+                                className={`font-badside-mono px-2 py-[9px] text-right text-[11px] font-semibold tabular-nums ${
+                                  p.totalPlaytimeSec > 0
+                                    ? 'text-[var(--bs-alltime-text)]'
+                                    : 'text-[var(--bs-alltime-zero)]'
+                                }`}
+                              >
+                                {fmtPlaytime(p.totalPlaytimeSec)}
+                              </td>
+
+                              {/* Terakhir Online */}
+                              <td className="font-badside-mono py-[9px] pl-2 pr-[18px] text-right text-[10.5px] font-medium text-[var(--bs-text-muted)] tabular-nums">
+                                {formatWibDateTime(p.lastSeenAt)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Table Footer */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--bs-row-border)] bg-[var(--bs-toolbar-bg)] px-[14px] py-[9px] text-[10px] font-medium text-[var(--bs-text-muted)]">
+                    <span>
+                      Menampilkan {visiblePlayers.length} dari {totalScopeMembers} anggota
+                      {activeGang ? ` · ${activeGang.label}` : ''}
+                    </span>
+                    <span className="inline lg:hidden">Geser tabel →</span>
+                    <span className="font-badside-mono hidden lg:inline">
+                      Update Bot Discord: 00, 03, 06, 09, 12, 15, 18, 21 WIB · Absensi 19:00–02:00 WIB
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </section>
       </main>
 
       <PlaytimeResetModal

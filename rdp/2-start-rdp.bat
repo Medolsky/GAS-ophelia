@@ -3,6 +3,7 @@ setlocal EnableExtensions
 chcp 65001 >nul
 
 for %%I in ("%~dp0..") do set "ROOT_DIR=%%~fI"
+call "%~dp0_use-node.bat"
 
 if /i "%~1"=="--run-api" goto :run_api
 if /i "%~1"=="--run-bot" goto :run_bot

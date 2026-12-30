@@ -4,6 +4,7 @@ chcp 65001 >nul
 
 for %%I in ("%~dp0..") do set "ROOT_DIR=%%~fI"
 set "LOG_DIR=%ROOT_DIR%\rdp\logs"
+call "%~dp0_use-node.bat"
 
 if /i "%~1"=="--bg-api" goto :bg_api
 if /i "%~1"=="--bg-bot" goto :bg_bot

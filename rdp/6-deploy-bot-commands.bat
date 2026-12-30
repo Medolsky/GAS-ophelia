@@ -5,6 +5,7 @@ title GAS RDP - 6. Deploy Slash Commands Discord Bot
 
 for %%I in ("%~dp0..") do set "ROOT_DIR=%%~fI"
 cd /d "%ROOT_DIR%"
+call "%~dp0_use-node.bat"
 
 echo ============================================================================
 echo   OPHELIA GAS - DEPLOY SLASH COMMANDS DISCORD BOT
