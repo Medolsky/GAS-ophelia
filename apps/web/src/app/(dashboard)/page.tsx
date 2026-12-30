@@ -4,8 +4,9 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, CheckCircle, LockKey, PlugsConnected } from '@phosphor-icons/react';
-import { formatDuration, formatWibDateTime } from '@gas/shared';
+import { formatDuration, formatWibDateTime, PERMISSIONS } from '@gas/shared';
 import { apiFetch } from '@/lib/api';
+import { useAuth } from '@/components/providers';
 import {
   PlaytimeResetModal,
   type PlaytimeResetResult,
@@ -80,6 +81,8 @@ interface OverviewResponse {
 }
 
 export default function OverviewPage() {
+  const { hasPermission } = useAuth();
+  const canResetPlaytime = hasPermission(PERMISSIONS.SETTINGS_WRITE);
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
 
@@ -124,10 +127,12 @@ export default function OverviewPage() {
                 {b.serverSlug}: {b.status}
               </StatusBadge>
             ))}
-            <Button variant="secondary" size="sm" onClick={() => setResetModalOpen(true)}>
-              <LockKey size={14} />
-              Reset Playtime
-            </Button>
+            {canResetPlaytime && (
+              <Button variant="secondary" size="sm" onClick={() => setResetModalOpen(true)}>
+                <LockKey size={14} />
+                Reset Playtime
+              </Button>
+            )}
             <Link href="/attendance">
               <Button variant="secondary" size="sm">
                 Buka Absensi
@@ -346,19 +351,21 @@ export default function OverviewPage() {
           </Panel>
         </div>
       </div>
-      <PlaytimeResetModal
-        open={resetModalOpen}
-        onClose={() => setResetModalOpen(false)}
-        gangs={
-          data?.gangHealthMatrix.map((g) => ({
-            id: g.id,
-            gangKey: g.gangKey,
-            label: g.label,
-          })) ?? []
-        }
-        scopeMode="gangId"
-        onSuccess={handleResetSuccess}
-      />
+      {canResetPlaytime && (
+        <PlaytimeResetModal
+          open={resetModalOpen}
+          onClose={() => setResetModalOpen(false)}
+          gangs={
+            data?.gangHealthMatrix.map((g) => ({
+              id: g.id,
+              gangKey: g.gangKey,
+              label: g.label,
+            })) ?? []
+          }
+          scopeMode="gangId"
+          onSuccess={handleResetSuccess}
+        />
+      )}
     </div>
   );
 }

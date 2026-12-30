@@ -194,10 +194,12 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          <Button size="sm" variant="secondary" onClick={() => setResetModalOpen(true)}>
-            <LockKey size={15} />
-            Reset Playtime Sekarang
-          </Button>
+          {canWrite && (
+            <Button size="sm" variant="secondary" onClick={() => setResetModalOpen(true)}>
+              <LockKey size={15} />
+              Reset Playtime Sekarang
+            </Button>
+          )}
         </div>
 
         <div className="space-y-5 p-5">
@@ -456,13 +458,15 @@ export default function SettingsPage() {
         </div>
       )}
 
-      <PlaytimeResetModal
-        open={resetModalOpen}
-        onClose={() => setResetModalOpen(false)}
-        gangs={gangsQuery.data ?? []}
-        scopeMode="gangId"
-        onSuccess={handleResetSuccess}
-      />
+      {canWrite && (
+        <PlaytimeResetModal
+          open={resetModalOpen}
+          onClose={() => setResetModalOpen(false)}
+          gangs={gangsQuery.data ?? []}
+          scopeMode="gangId"
+          onSuccess={handleResetSuccess}
+        />
+      )}
     </div>
   );
 }

@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { Check, CheckCircle, SquaresFour, Sun, X } from '@phosphor-icons/react';
-import { formatDuration, formatWibDateTime, WIB_OFFSET_MS } from '@gas/shared';
+import { formatDuration, formatWibDateTime, PERMISSIONS, WIB_OFFSET_MS } from '@gas/shared';
 import { apiFetch, buildQueryString } from '@/lib/api';
 import { useAuth, useTheme } from '@/components/providers';
 import {
@@ -113,8 +113,9 @@ function getInitials(name: string): string {
 }
 
 export function PublicPlaytimeBoard() {
-  const { user } = useAuth();
+  const { user, hasPermission } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const canResetPlaytime = Boolean(user && hasPermission(PERMISSIONS.SETTINGS_WRITE));
 
   const [selectedGangKey, setSelectedGangKey] = useState('');
   const [gangDropdownOpen, setGangDropdownOpen] = useState(false);
@@ -359,21 +360,23 @@ export function PublicPlaytimeBoard() {
                   <span>Refresh</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setResetModalOpen(true)}
-                  title="Reset playtime mingguan, bulanan, atau all time dengan password"
-                  className="inline-flex h-[35px] items-center justify-center gap-[7px] rounded-[8px] border border-[var(--bs-btn-border)] bg-[var(--bs-btn-bg)] px-[11px] text-[12px] font-semibold text-[var(--bs-text-primary)] whitespace-nowrap transition-[background-color,transform] duration-150 hover:bg-[var(--bs-btn-hover)] active:scale-[0.98] cursor-pointer"
-                >
-                  <img
-                    src="/figma/badside/icon-reset.svg"
-                    alt=""
-                    width={15}
-                    height={15}
-                    className={`size-[15px] shrink-0 ${monoIconClass}`}
-                  />
-                  <span>Reset Playtime</span>
-                </button>
+                {canResetPlaytime && (
+                  <button
+                    type="button"
+                    onClick={() => setResetModalOpen(true)}
+                    title="Reset playtime mingguan, bulanan, atau all time dengan password"
+                    className="inline-flex h-[35px] items-center justify-center gap-[7px] rounded-[8px] border border-[var(--bs-btn-border)] bg-[var(--bs-btn-bg)] px-[11px] text-[12px] font-semibold text-[var(--bs-text-primary)] whitespace-nowrap transition-[background-color,transform] duration-150 hover:bg-[var(--bs-btn-hover)] active:scale-[0.98] cursor-pointer"
+                  >
+                    <img
+                      src="/figma/badside/icon-reset.svg"
+                      alt=""
+                      width={15}
+                      height={15}
+                      className={`size-[15px] shrink-0 ${monoIconClass}`}
+                    />
+                    <span>Reset Playtime</span>
+                  </button>
+                )}
 
                 {user ? (
                   <Link
@@ -403,7 +406,7 @@ export function PublicPlaytimeBoard() {
           </div>
 
           {/* Mobile Secondary Action Row (matches Figma Mobile 420px) */}
-          <div className="mt-3 grid grid-cols-3 gap-[8px] md:hidden">
+          <div className={`mt-3 grid gap-[8px] md:hidden ${canResetPlaytime ? 'grid-cols-3' : 'grid-cols-2'}`}>
             <button
               type="button"
               onClick={() => void query.refetch()}
@@ -420,20 +423,22 @@ export function PublicPlaytimeBoard() {
               <span>Refresh</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setResetModalOpen(true)}
-              className="inline-flex h-[35px] items-center justify-center gap-[6px] rounded-[8px] border border-[var(--bs-btn-border)] bg-[var(--bs-btn-bg)] px-2 text-[11.5px] font-semibold text-[var(--bs-text-primary)] whitespace-nowrap transition-[background-color,transform] hover:bg-[var(--bs-btn-hover)] active:scale-[0.98] cursor-pointer"
-            >
-              <img
-                src="/figma/badside/icon-reset.svg"
-                alt=""
-                width={15}
-                height={15}
-                className={`size-[15px] shrink-0 ${monoIconClass}`}
-              />
-              <span className="truncate">Reset Playtime</span>
-            </button>
+            {canResetPlaytime && (
+              <button
+                type="button"
+                onClick={() => setResetModalOpen(true)}
+                className="inline-flex h-[35px] items-center justify-center gap-[6px] rounded-[8px] border border-[var(--bs-btn-border)] bg-[var(--bs-btn-bg)] px-2 text-[11.5px] font-semibold text-[var(--bs-text-primary)] whitespace-nowrap transition-[background-color,transform] hover:bg-[var(--bs-btn-hover)] active:scale-[0.98] cursor-pointer"
+              >
+                <img
+                  src="/figma/badside/icon-reset.svg"
+                  alt=""
+                  width={15}
+                  height={15}
+                  className={`size-[15px] shrink-0 ${monoIconClass}`}
+                />
+                <span className="truncate">Reset Playtime</span>
+              </button>
+            )}
 
             {user ? (
               <Link
@@ -1349,14 +1354,16 @@ export function PublicPlaytimeBoard() {
         </section>
       </main>
 
-      <PlaytimeResetModal
-        open={resetModalOpen}
-        onClose={() => setResetModalOpen(false)}
-        gangs={data?.gangs.map((g) => ({ id: g.id, gangKey: g.gangKey, label: g.label })) ?? []}
-        defaultScopeValue={selectedGangKey}
-        scopeMode="gangKey"
-        onSuccess={handleResetSuccess}
-      />
+      {canResetPlaytime && (
+        <PlaytimeResetModal
+          open={resetModalOpen}
+          onClose={() => setResetModalOpen(false)}
+          gangs={data?.gangs.map((g) => ({ id: g.id, gangKey: g.gangKey, label: g.label })) ?? []}
+          defaultScopeValue={selectedGangKey}
+          scopeMode="gangKey"
+          onSuccess={handleResetSuccess}
+        />
+      )}
     </div>
   );
 }

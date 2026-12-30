@@ -77,6 +77,7 @@ export default function GangDetailPage() {
   const { hasPermission } = useAuth();
   const canWrite = hasPermission(PERMISSIONS.GANGS_WRITE);
   const canDiscord = canWrite || hasPermission(PERMISSIONS.DISCORD_MANAGE);
+  const canResetPlaytime = hasPermission(PERMISSIONS.SETTINGS_WRITE);
 
   const detailQuery = useQuery({
     queryKey: ['gangs', id],
@@ -196,10 +197,12 @@ export default function GangDetailPage() {
         actions={
           g && (
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="secondary" size="sm" onClick={() => setResetModalOpen(true)}>
-                <LockKey size={14} />
-                Reset Playtime Gang
-              </Button>
+              {canResetPlaytime && (
+                <Button variant="secondary" size="sm" onClick={() => setResetModalOpen(true)}>
+                  <LockKey size={14} />
+                  Reset Playtime Gang
+                </Button>
+              )}
               <StatusBadge tone={g.monitoringEnabled ? 'present' : 'warning'}>
                 {g.monitoringEnabled ? 'Monitoring Aktif' : 'Monitoring Nonaktif'}
               </StatusBadge>
@@ -475,7 +478,7 @@ export default function GangDetailPage() {
           </div>
         )}
       </Panel>
-      {g && (
+      {g && canResetPlaytime && (
         <PlaytimeResetModal
           open={resetModalOpen}
           onClose={() => setResetModalOpen(false)}
